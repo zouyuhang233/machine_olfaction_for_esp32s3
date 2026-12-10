@@ -17,6 +17,8 @@ typedef struct {
     bool voice_prompt;
     uint8_t brightness;     /* 10..100，背光 PWM */
     uint8_t rotation;       /* 0..3 */
+    bool fan_auto;          /* 自动随检测状态调速 */
+    uint8_t fan_speed;      /* 手动风扇转速 0..100 */
     uint8_t modbus_addr;    /* 1..247 */
     uint32_t modbus_baud;   /* 9600..115200 */
     char server[64];        /* MQTT / HTTP 服务器地址 */

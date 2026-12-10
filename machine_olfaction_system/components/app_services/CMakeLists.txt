@@ -2,11 +2,18 @@ idf_component_register(
     SRCS
         "src/settings_store.c"
         "src/services.c"
+        "src/ble_debug.c"
     INCLUDE_DIRS "include"
     REQUIRES
         driver
         nvs_flash
         esp_timer
         esp_hw_support
+        bsp
         bme690
+        i2c_bus
+        scd41
+        mq137
+        bt
+        esp_app_format
 )

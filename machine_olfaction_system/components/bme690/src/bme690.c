@@ -11,8 +11,8 @@
 
 #include "bme69x.h"
 #include "board_pins.h"
-#include "driver/i2c.h"
 #include "esp_log.h"
+#include "i2c_bus.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -20,15 +20,12 @@
 #include "freertos/task.h"
 
 static const char *TAG = "bme690";
-static const i2c_port_t I2C_PORT = (i2c_port_t)BOARD_BME690_I2C_PORT;
 static const TickType_t I2C_TIMEOUT = pdMS_TO_TICKS(100);
 
 static struct bme69x_dev s_dev;
 static struct bme69x_conf s_conf;
-static SemaphoreHandle_t s_bus_lock;
 static SemaphoreHandle_t s_api_lock;
 
-static bool s_bus_installed;
 static bool s_ready;
 static uint8_t s_chip_id;
 static uint8_t s_variant_id;
@@ -57,19 +54,11 @@ static int8_t bme690_i2c_read(uint8_t reg_addr, uint8_t *reg_data,
                               uint32_t length, void *intf_ptr)
 {
     (void)intf_ptr;
-    if (reg_data == NULL || length == 0 || s_bus_lock == NULL) {
+    if (reg_data == NULL || length == 0) {
         return -1;
     }
-    if (xSemaphoreTake(s_bus_lock, I2C_TIMEOUT) != pdTRUE) {
-        return -1;
-    }
-
-    esp_err_t err = i2c_master_write_read_device(I2C_PORT,
-                                                 BOARD_BME690_I2C_ADDR,
-                                                 &reg_addr, 1,
-                                                 reg_data, length,
-                                                 I2C_TIMEOUT);
-    xSemaphoreGive(s_bus_lock);
+    esp_err_t err = i2c_bus_read_reg(BOARD_BME690_I2C_ADDR, reg_addr,
+                                     reg_data, length, I2C_TIMEOUT);
     return err == ESP_OK ? 0 : -1;
 }
 
@@ -77,81 +66,17 @@ static int8_t bme690_i2c_write(uint8_t reg_addr, const uint8_t *reg_data,
                                uint32_t length, void *intf_ptr)
 {
     (void)intf_ptr;
-    if (s_bus_lock == NULL) {
-        return -1;
-    }
-    if (xSemaphoreTake(s_bus_lock, I2C_TIMEOUT) != pdTRUE) {
-        return -1;
-    }
-
-    i2c_cmd_handle_t cmd = i2c_cmd_link_create();
-    if (cmd == NULL) {
-        xSemaphoreGive(s_bus_lock);
-        return -1;
-    }
-
-    i2c_master_start(cmd);
-    i2c_master_write_byte(cmd, (BOARD_BME690_I2C_ADDR << 1) | I2C_MASTER_WRITE, true);
-    i2c_master_write_byte(cmd, reg_addr, true);
-    if (reg_data != NULL && length > 0) {
-        i2c_master_write(cmd, reg_data, length, true);
-    }
-    i2c_master_stop(cmd);
-    esp_err_t err = i2c_master_cmd_begin(I2C_PORT, cmd, I2C_TIMEOUT);
-    i2c_cmd_link_delete(cmd);
-
-    xSemaphoreGive(s_bus_lock);
+    esp_err_t err = i2c_bus_write_reg(BOARD_BME690_I2C_ADDR, reg_addr,
+                                      reg_data, length, I2C_TIMEOUT);
     return err == ESP_OK ? 0 : -1;
-}
-
-static esp_err_t bme690_bus_init(void)
-{
-    if (s_bus_installed) {
-        return ESP_OK;
-    }
-
-    i2c_config_t cfg = {
-        .mode = I2C_MODE_MASTER,
-        .sda_io_num = BOARD_BME690_I2C_SDA,
-        .scl_io_num = BOARD_BME690_I2C_SCL,
-        .sda_pullup_en = GPIO_PULLUP_DISABLE,
-        .scl_pullup_en = GPIO_PULLUP_DISABLE,
-        .master.clk_speed = BOARD_BME690_I2C_HZ,
-        .clk_flags = 0,
-    };
-
-    esp_err_t err = i2c_param_config(I2C_PORT, &cfg);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "I²C 参数配置失败: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    err = i2c_driver_install(I2C_PORT, I2C_MODE_MASTER, 0, 0, 0);
-    if (err == ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "I²C%d 已安装，沿用现有总线", (int)I2C_PORT);
-        err = ESP_OK;
-    }
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "I²C 驱动安装失败: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    s_bus_installed = true;
-    ESP_LOGI(TAG, "I²C 就绪: SDA=GPIO%d SCL=GPIO%d %d Hz addr=0x%02X",
-             BOARD_BME690_I2C_SDA, BOARD_BME690_I2C_SCL,
-             BOARD_BME690_I2C_HZ, BOARD_BME690_I2C_ADDR);
-    return ESP_OK;
 }
 
 static esp_err_t bme690_locks_init(void)
 {
-    if (s_bus_lock == NULL) {
-        s_bus_lock = xSemaphoreCreateMutex();
-    }
     if (s_api_lock == NULL) {
         s_api_lock = xSemaphoreCreateMutex();
     }
-    return (s_bus_lock != NULL && s_api_lock != NULL) ? ESP_OK : ESP_ERR_NO_MEM;
+    return s_api_lock != NULL ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 static esp_err_t bme690_probe_identity(void)
@@ -242,7 +167,7 @@ esp_err_t bme690_init(void)
         return err;
     }
 
-    err = bme690_bus_init();
+    err = i2c_bus_init();
     if (err != ESP_OK) {
         return err;
     }

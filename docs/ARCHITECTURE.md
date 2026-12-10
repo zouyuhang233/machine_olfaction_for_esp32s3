@@ -19,8 +19,9 @@ app_main
 
 `services_init()` 会在 UI 启动前完成：
 
-- NVS 历史记录加载。
+- 共享 I²C 初始化和 NVS 历史记录加载。
 - BME690 采集任务创建。
+- SCD41 / ADS1115 / MQ-137 辅助气体探测任务创建。
 - SU-03T UART1 初始化。
 - 提示音队列和发送任务创建。
 
@@ -32,8 +33,11 @@ app_main
 | `components/lcd` | ST7789 初始化、旋转、偏移、RGB565 刷屏 |
 | `components/lvgl_port` | LVGL 9.4 显示缓冲、1 ms tick、LVGL 任务 |
 | `components/buttons` | 4 键轮询、12 ms 消抖、左右长按连发 |
-| `components/bme690` | I2C、Bosch 驱动、身份校验、温湿度和 Rs 采样 |
-| `components/app_services` | 业务 API、设置持久化、采集任务、历史、SU-03T UART |
+| `components/i2c_bus` | 共享 I²C0 总线、互斥锁、寄存器读写 |
+| `components/bme690` | BME690 身份校验、温湿度和 Rs 采样 |
+| `components/scd41` | SCD40/SCD41 CO₂ 预留驱动（未实机验证） |
+| `components/mq137` | ADS1115 + MQ-137 预留驱动（未实机验证） |
+| `components/app_services` | 业务 API、设置持久化、采集任务、辅助气体缓存、历史、SU-03T UART |
 | `components/ui` | AiDoGUI 导出页面、app_ui 状态机、焦点、Toast、星系动效 |
 | `main` | 组装初始化和主循环 |
 
@@ -47,6 +51,7 @@ UI 不直接操作 UART、I2C、Wi-Fi 或 BLE，所有访问都通过 `services.
 | UI 输入定时器 | LVGL 定时器 8 ms | 轮询按键、处理页面状态、焦点更新 |
 | 数据刷新定时器 | LVGL 定时器 500 ms | 调 `services_update()` 并刷新当前页面数值 |
 | BME690 采集任务 | FreeRTOS 任务 | 每 1 s forced 测量，更新互斥保护的缓存 |
+| 辅助气体任务 | FreeRTOS 任务 | 每 1 s 轮询 SCD41/ADS1115/MQ-137，未接入时每 10 s 重试 |
 | SU-03T 发送任务 | FreeRTOS 任务 | 从单元素队列取消息号，写 UART1，80 ms 间隔 |
 
 关键原则：
@@ -75,6 +80,16 @@ BME690 I2C
 - `press` 单位 hPa。
 - `rs` 单位 kΩ。
 - `tvoc`、`eco2` 在未接 BSEC 时为 NAN，UI 显示 `--`，不能把 Rs 冒充 TVOC。
+
+辅助气体缓存：
+
+```text
+SCD41 0x62 ─┐
+ADS1115 0x48 + MQ-137 A0 ─┼→ aux_gas_data_t → aux_gas_get()
+GPIO21 加热 MOSFET ───────┘
+```
+
+未接入时 `present=false`，不会产生 CO₂ 或氨气数值；当前只打串口日志，尚未接入 UI。
 
 ### 4.2 历史记录
 
@@ -109,6 +124,7 @@ UI 事件
 |---|---|
 | 初始化 | `services_init()`、`services_update()` |
 | 传感器 | `sensor_get()`、`sensor_status_text()` |
+| 辅助气体 | `aux_gas_get()`、`aux_gas_status_text()`，SCD41/ADS1115/MQ-137 预留 |
 | 历史 | `history_capture_current()`、`history_count()`、`history_get()` |
 | Wi-Fi | `net_wifi_enabled()`、`net_wifi_set_enabled()`、`net_wifi_connected()` |
 | BLE | `net_ble_enabled()`、`net_ble_set_enabled()`、`net_ble_connected()` |

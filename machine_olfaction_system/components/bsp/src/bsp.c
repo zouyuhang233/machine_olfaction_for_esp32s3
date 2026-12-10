@@ -1,5 +1,5 @@
 /*
- * bsp.c -- 板级实现：GPIO + SPI 总线 + 背光
+ * bsp.c -- 板级实现：GPIO + SPI 总线 + 背光 + 风扇 PWM
  */
 #include "bsp.h"
 
@@ -10,6 +10,11 @@
 #include "freertos/task.h"
 
 static const char *TAG = "bsp";
+static uint8_t s_fan_percent = 255;
+static bool s_mq137_heater_on;
+
+#define FAN_LEDC_TIMER     LEDC_TIMER_1
+#define FAN_LEDC_CHANNEL   LEDC_CHANNEL_1
 
 static void backlight_pwm_init(void)
 {
@@ -33,11 +38,35 @@ static void backlight_pwm_init(void)
     ESP_ERROR_CHECK(ledc_channel_config(&ch));
 }
 
+static esp_err_t fan_pwm_init(void)
+{
+    ledc_timer_config_t timer = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_10_BIT,
+        .timer_num = FAN_LEDC_TIMER,
+        .freq_hz = BOARD_FAN_PWM_HZ,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    esp_err_t err = ledc_timer_config(&timer);
+    if (err != ESP_OK) return err;
+
+    ledc_channel_config_t ch = {
+        .gpio_num = BOARD_FAN_PWM,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = FAN_LEDC_CHANNEL,
+        .timer_sel = FAN_LEDC_TIMER,
+        .duty = 0,
+        .hpoint = 0,
+    };
+    return ledc_channel_config(&ch);
+}
+
 esp_err_t bsp_init(void)
 {
     /* DC / RST 两个普通输出脚；BL 高电平点亮，走 LEDC PWM */
     gpio_config_t out = {
-        .pin_bit_mask = (1ULL << BOARD_LCD_DC) | (1ULL << BOARD_LCD_RST),
+        .pin_bit_mask = (1ULL << BOARD_LCD_DC) | (1ULL << BOARD_LCD_RST) |
+                        (1ULL << BOARD_MQ137_HEATER_GPIO),
         .mode = GPIO_MODE_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -50,6 +79,13 @@ esp_err_t bsp_init(void)
     }
     backlight_pwm_init();
     bsp_backlight_set(0);
+    err = fan_pwm_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "风扇 PWM 初始化失败: %s", esp_err_to_name(err));
+        return err;
+    }
+    bsp_fan_set(0);
+    bsp_mq137_heater_set(false);
     gpio_set_level(BOARD_LCD_RST, 1);
     gpio_set_level(BOARD_LCD_DC, 1);
 
@@ -69,9 +105,10 @@ esp_err_t bsp_init(void)
         return err;
     }
 
-    ESP_LOGI(TAG, "就绪: SCLK=%d MOSI=%d CS=%d DC=%d RST=%d BL=%d, SPI %d Hz",
+    ESP_LOGI(TAG, "就绪: SCLK=%d MOSI=%d CS=%d DC=%d RST=%d BL=%d FAN=%d MQ137_HEAT=%d, SPI %d Hz",
              BOARD_LCD_SCLK, BOARD_LCD_MOSI, BOARD_LCD_CS, BOARD_LCD_DC,
-             BOARD_LCD_RST, BOARD_LCD_BL, BOARD_LCD_SPI_HZ);
+             BOARD_LCD_RST, BOARD_LCD_BL, BOARD_FAN_PWM,
+             BOARD_MQ137_HEATER_GPIO, BOARD_LCD_SPI_HZ);
     return ESP_OK;
 }
 
@@ -116,4 +153,31 @@ void bsp_backlight_set(uint8_t percent)
     const uint32_t duty = (uint32_t)percent * 1023U / 100U;
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+void bsp_fan_set(uint8_t percent)
+{
+    if (percent > 100) percent = 100;
+    if (percent == s_fan_percent) return;
+    const uint32_t duty = (uint32_t)percent * 1023U / 100U;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, FAN_LEDC_CHANNEL, duty);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, FAN_LEDC_CHANNEL);
+    s_fan_percent = percent;
+    ESP_LOGI(TAG, "风扇 PWM=%u%%", (unsigned)percent);
+}
+
+void bsp_mq137_heater_set(bool on)
+{
+    const int active = BOARD_MQ137_HEATER_ACTIVE_LEVEL ? 1 : 0;
+    gpio_set_level(BOARD_MQ137_HEATER_GPIO, on ? active : !active);
+    if (s_mq137_heater_on != on) {
+        ESP_LOGI(TAG, "MQ-137 加热 MOSFET %s (GPIO%d)",
+                 on ? "ON" : "OFF", BOARD_MQ137_HEATER_GPIO);
+        s_mq137_heater_on = on;
+    }
+}
+
+bool bsp_mq137_heater_get(void)
+{
+    return s_mq137_heater_on;
 }

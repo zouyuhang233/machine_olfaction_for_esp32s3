@@ -1,5 +1,8 @@
 /*
- * services.h -- 业务服务层（BME690 为真实采集，其余外设仍为模拟实现）
+ * services.h -- 业务服务层
+ *
+ * BME690 已实采；SCD41/ADS1115/MQ-137 已预留自动探测。
+ * 网络/音频/Modbus 的模拟状态仍按原接口保留。
  *
  * UI 只调用这里，不直接碰 Wi-Fi/BLE/音频/传感器/Modbus。
  */
@@ -8,6 +11,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include "mq137.h"
+#include "scd41.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +54,15 @@ void services_update(void);
 
 void sensor_get(sensor_data_t *out);
 const char *sensor_status_text(void);
+
+typedef struct {
+    scd41_data_t scd41;
+    mq137_data_t mq137;
+} aux_gas_data_t;
+
+/** 预留辅助气体通道的线程安全快照；未接入时 present=false。 */
+void aux_gas_get(aux_gas_data_t *out);
+const char *aux_gas_status_text(void);
 
 bool history_capture_current(void);
 int history_count(void);

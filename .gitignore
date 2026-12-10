@@ -40,7 +40,9 @@ Ehthumbs.db
 #   器件文档/    —— 器件手册、原理图、实物照片（约 21MB）
 #   硬件制作/    —— 自绘原理图/PCB 出图与评审结论
 #   选题/        —— 开题报告与 BOM
-#   MEMORY.md    —— 项目记忆总览
+#   docs/MEMORY.md —— 项目记忆总览
 
 # ===== AiDoGUI Designer 本机会话（含令牌，禁止提交）=====
 lvgl_ui/.ai-workspace/
+# 本地归档的临时调试文件与截图
+临时调试文件/

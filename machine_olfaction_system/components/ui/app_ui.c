@@ -44,6 +44,7 @@ typedef enum {
     SCR_DISPLAY_LIGHT,
     SCR_SYSTEM_DARK,
     SCR_SYSTEM_LIGHT,
+    SCR_FAN,
     SCR_MONITOR,
     SCR_COUNT,
 } ui_screen_id_t;
@@ -52,6 +53,7 @@ typedef enum {
     EDIT_NONE = 0,
     EDIT_VOLUME,
     EDIT_BRIGHTNESS,
+    EDIT_FAN_SPEED,
 } edit_mode_t;
 
 typedef enum {
@@ -74,12 +76,15 @@ static lv_obj_t *s_focus_ring;
 static uint32_t s_input_lock_until;
 static bool s_screen_off;
 static bool s_light_theme;
+static bool s_fan_is_light;
 
 static edit_mode_t s_edit_mode;
 static bool s_audio_dirty;
 static bool s_brightness_dirty;
 static uint8_t s_edit_audio_backup;
 static uint8_t s_edit_brightness_backup;
+static uint8_t s_edit_fan_speed_backup;
+static bool s_fan_speed_dirty;
 
 static lv_obj_t *s_toast;
 static lv_timer_t *s_toast_timer;
@@ -108,10 +113,26 @@ static bool s_monitor_has_sample;
 static lv_obj_t *s_monitor_status_wifi;
 static lv_obj_t *s_monitor_status_bt;
 
+static lv_obj_t *s_fan_root;
+static lv_obj_t *s_fan_stage;
+static lv_obj_t *s_fan_arc;
+static lv_obj_t *s_fan_percent_label;
+static lv_obj_t *s_fan_caption_label;
+static lv_obj_t *s_fan_title;
+static lv_obj_t *s_fan_rule;
+static lv_obj_t *s_fan_mode_row;
+static lv_obj_t *s_fan_mode_label;
+static lv_obj_t *s_fan_mode_value;
+static lv_obj_t *s_fan_speed_row;
+static lv_obj_t *s_fan_speed_label;
+static lv_obj_t *s_fan_speed_value;
+
 static lv_obj_t *s_menu_scroll_dark;
 static lv_obj_t *s_menu_scroll_light;
 static lv_obj_t *s_history_button_dark;
 static lv_obj_t *s_history_button_light;
+static lv_obj_t *s_fan_button_dark;
+static lv_obj_t *s_fan_button_light;
 static lv_obj_t *s_history_overlay;
 static lv_obj_t *s_history_counter;
 static lv_obj_t *s_history_detail;
@@ -156,6 +177,8 @@ static bool screen_uses_light(ui_screen_id_t id)
     case SCR_DISPLAY_LIGHT:
     case SCR_SYSTEM_LIGHT:
         return true;
+    case SCR_FAN:
+        return s_fan_is_light;
     default:
         return false;
     }
@@ -172,6 +195,8 @@ static bool screen_sets_dark_theme(ui_screen_id_t id)
     case SCR_DISPLAY_DARK:
     case SCR_SYSTEM_DARK:
         return true;
+    case SCR_FAN:
+        return !s_fan_is_light;
     default:
         return false;
     }
@@ -198,6 +223,7 @@ static ui_screen_id_t active_screen_id(void)
     if (scr == aidogui_ui.displaylight.root) return SCR_DISPLAY_LIGHT;
     if (scr == aidogui_ui.systemdark.root) return SCR_SYSTEM_DARK;
     if (scr == aidogui_ui.systemlight.root) return SCR_SYSTEM_LIGHT;
+    if (scr == s_fan_root) return SCR_FAN;
     if (scr == s_monitor_root) return SCR_MONITOR;
     return SCR_NONE;
 }
@@ -211,7 +237,7 @@ static int focus_count_for(ui_screen_id_t id)
         return 1;
     case SCR_MENU_DARK:
     case SCR_MENU_LIGHT:
-        return 7;
+        return 8;
     case SCR_NETWORK_DARK:
     case SCR_NETWORK_LIGHT:
     case SCR_BLE_DARK:
@@ -226,6 +252,8 @@ static int focus_count_for(ui_screen_id_t id)
     case SCR_SYSTEM_DARK:
     case SCR_SYSTEM_LIGHT:
         return 3;
+    case SCR_FAN:
+        return 2;
     default:
         return 0;
     }
@@ -287,6 +315,8 @@ static lv_obj_t *menu_scroll_ensure(ui_screen_id_t id)
         if (lv_obj_get_parent(cards[i]) != container) lv_obj_set_parent(cards[i], container);
         lv_obj_set_pos(cards[i], 4 + (i % 3) * 72, 8 + (i / 3) * 76);
     }
+    /* 系统卡片移到第三行最左，历史卡片放它右侧；风扇升到第二行最右。 */
+    if (object_ok(cards[5])) lv_obj_set_pos(cards[5], 4, 160);
     return container;
 }
 
@@ -302,7 +332,7 @@ static lv_obj_t *menu_history_ensure(ui_screen_id_t id)
     lv_obj_t *button = lv_obj_create(parent);
     lv_obj_remove_style_all(button);
     lv_obj_set_size(button, 64, 66);
-    lv_obj_set_pos(button, 4, 160);
+    lv_obj_set_pos(button, 76, 160);
     lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(button, light ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x081217), 0);
     lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
@@ -329,6 +359,45 @@ static lv_obj_t *menu_history_ensure(ui_screen_id_t id)
     return button;
 }
 
+static lv_obj_t *menu_fan_ensure(ui_screen_id_t id)
+{
+    bool light = id == SCR_MENU_LIGHT;
+    lv_obj_t **slot = light ? &s_fan_button_light : &s_fan_button_dark;
+    if (object_ok(*slot)) return *slot;
+
+    lv_obj_t *parent = menu_scroll_ensure(id);
+    if (!object_ok(parent)) return NULL;
+
+    lv_obj_t *button = lv_obj_create(parent);
+    lv_obj_remove_style_all(button);
+    lv_obj_set_size(button, 64, 66);
+    lv_obj_set_pos(button, 148, 84);
+    lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(button, light ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x081217), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(button, 10, 0);
+    lv_obj_set_style_border_width(button, 1, 0);
+    lv_obj_set_style_border_color(button, light ? lv_color_hex(0xB8CCC7) : lv_color_hex(0x17323A), 0);
+
+    lv_obj_t *icon = lv_label_create(button);
+    lv_obj_set_size(icon, 56, 26);
+    lv_obj_set_pos(icon, 4, 10);
+    lv_label_set_text(icon, "FAN");
+    lv_obj_set_style_text_font(icon, &ui_font_ai_ai_font_a2b93e6c2db05d6bbbf6f27d_otf_16, 0);
+    lv_obj_set_style_text_color(icon, light ? lv_color_hex(0x00798B) : lv_color_hex(0x22D3EE), 0);
+    lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *label = lv_label_create(button);
+    lv_obj_set_size(label, 56, 16);
+    lv_obj_set_pos(label, 4, 40);
+    lv_label_set_text(label, "风扇");
+    lv_obj_set_style_text_font(label, &ui_font_fan_cn_14, 0);
+    lv_obj_set_style_text_color(label, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    *slot = button;
+    return button;
+}
+
 static lv_obj_t *focus_target_for(ui_screen_id_t id, int index)
 {
     switch (id) {
@@ -341,8 +410,9 @@ static lv_obj_t *focus_target_for(ui_screen_id_t id, int index)
         case 2: return aidogui_ui.menu.MenuBle;
         case 3: return aidogui_ui.menu.MenuAudio;
         case 4: return aidogui_ui.menu.MenuDisplay;
-        case 5: return aidogui_ui.menu.MenuSystem;
-        case 6: return menu_history_ensure(id);
+        case 5: return menu_fan_ensure(id);
+        case 6: return aidogui_ui.menu.MenuSystem;
+        case 7: return menu_history_ensure(id);
         default: return NULL;
         }
     case SCR_MENU_LIGHT:
@@ -352,10 +422,13 @@ static lv_obj_t *focus_target_for(ui_screen_id_t id, int index)
         case 2: return aidogui_ui.menulight.LightBle;
         case 3: return aidogui_ui.menulight.LightAudio;
         case 4: return aidogui_ui.menulight.LightDisplay;
-        case 5: return aidogui_ui.menulight.LightSystem;
-        case 6: return menu_history_ensure(id);
+        case 5: return menu_fan_ensure(id);
+        case 6: return aidogui_ui.menulight.LightSystem;
+        case 7: return menu_history_ensure(id);
         default: return NULL;
         }
+    case SCR_FAN:
+        return index == 0 ? s_fan_mode_row : s_fan_speed_row;
     case SCR_NETWORK_DARK: return aidogui_ui.networkdark.WifiRow;
     case SCR_NETWORK_LIGHT: return aidogui_ui.networklight.WifiRow;
     case SCR_BLE_DARK: return aidogui_ui.bledark.BleRow;
@@ -428,6 +501,7 @@ static lv_obj_t *screen_root_for(ui_screen_id_t id)
     case SCR_DISPLAY_LIGHT: return aidogui_ui.displaylight.root;
     case SCR_SYSTEM_DARK: return aidogui_ui.systemdark.root;
     case SCR_SYSTEM_LIGHT: return aidogui_ui.systemlight.root;
+    case SCR_FAN: return s_fan_root;
     case SCR_MONITOR: return s_monitor_root;
     default: return NULL;
     }
@@ -453,12 +527,14 @@ static lv_obj_t *screen_stage_for(ui_screen_id_t id)
     case SCR_DISPLAY_LIGHT: return aidogui_ui.displaylight.PageStage;
     case SCR_SYSTEM_DARK: return aidogui_ui.systemdark.PageStage;
     case SCR_SYSTEM_LIGHT: return aidogui_ui.systemlight.PageStage;
+    case SCR_FAN: return s_fan_stage;
     case SCR_MONITOR: return s_monitor_stage;
     default: return NULL;
     }
 }
 
 static void refresh_values_for(ui_screen_id_t id);
+static void navigate_to(ui_screen_id_t target, int animation);
 
 static lv_obj_t *monitor_status_label(lv_obj_t *parent, int x, const char *glyph, lv_color_t color)
 {
@@ -631,6 +707,184 @@ static void monitor_screen_init(void)
     refresh_values_for(SCR_MONITOR);
 }
 
+static uint8_t fan_manual_speed(void)
+{
+    return settings_get()->fan_speed;
+}
+
+static void fan_apply_idle(void)
+{
+    bsp_fan_set(settings_get()->fan_auto ? 30 : fan_manual_speed());
+}
+
+static void fan_apply_detection(void)
+{
+    bsp_fan_set(settings_get()->fan_auto ? 100 : fan_manual_speed());
+}
+
+static void fan_apply_result(void)
+{
+    bsp_fan_set(settings_get()->fan_auto ? 35 : fan_manual_speed());
+}
+
+static lv_obj_t *fan_row_create(lv_obj_t *parent, int y)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, 208, 28);
+    lv_obj_set_pos(row, 16, y);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_radius(row, 9, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    return row;
+}
+
+static void fan_screen_init(void)
+{
+    if (object_ok(s_fan_root)) return;
+
+    s_fan_root = lv_obj_create(NULL);
+    lv_obj_remove_flag(s_fan_root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_fan_root, UI_WIDTH, UI_HEIGHT);
+
+    s_fan_stage = lv_obj_create(s_fan_root);
+    lv_obj_remove_style_all(s_fan_stage);
+    lv_obj_set_size(s_fan_stage, UI_WIDTH, UI_HEIGHT);
+    lv_obj_set_pos(s_fan_stage, 0, 0);
+    lv_obj_remove_flag(s_fan_stage, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    s_fan_title = lv_label_create(s_fan_stage);
+    lv_obj_set_pos(s_fan_title, 16, 2);
+    lv_obj_set_size(s_fan_title, 150, 26);
+    lv_label_set_text(s_fan_title, "风扇控制");
+    lv_obj_set_style_text_font(s_fan_title, &ui_font_fan_cn_20, 0);
+
+    s_fan_rule = lv_obj_create(s_fan_stage);
+    lv_obj_remove_style_all(s_fan_rule);
+    lv_obj_set_size(s_fan_rule, 216, 1);
+    lv_obj_set_pos(s_fan_rule, 12, 29);
+
+    s_fan_arc = lv_arc_create(s_fan_stage);
+    lv_obj_set_size(s_fan_arc, 132, 132);
+    lv_obj_set_pos(s_fan_arc, 54, 34);
+    lv_obj_remove_flag(s_fan_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_arc_set_mode(s_fan_arc, LV_ARC_MODE_NORMAL);
+    lv_arc_set_range(s_fan_arc, 0, 100);
+    lv_arc_set_bg_angles(s_fan_arc, 135, 405);
+    lv_arc_set_value(s_fan_arc, 0);
+    lv_obj_set_style_bg_opa(s_fan_arc, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_fan_arc, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_fan_arc, 0, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_fan_arc, 11, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(s_fan_arc, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_fan_arc, 11, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(s_fan_arc, true, LV_PART_INDICATOR);
+    lv_obj_remove_style(s_fan_arc, NULL, LV_PART_KNOB);
+
+    s_fan_percent_label = lv_label_create(s_fan_stage);
+    lv_obj_set_size(s_fan_percent_label, 132, 34);
+    lv_obj_set_pos(s_fan_percent_label, 54, 78);
+    lv_label_set_text(s_fan_percent_label, "0%");
+    lv_obj_set_style_text_font(s_fan_percent_label, &ui_font_fan_cn_20, 0);
+    lv_obj_set_style_text_align(s_fan_percent_label, LV_TEXT_ALIGN_CENTER, 0);
+
+    s_fan_caption_label = lv_label_create(s_fan_stage);
+    lv_obj_set_size(s_fan_caption_label, 132, 20);
+    lv_obj_set_pos(s_fan_caption_label, 54, 111);
+    lv_label_set_text(s_fan_caption_label, "当前转速");
+    lv_obj_set_style_text_font(s_fan_caption_label, &ui_font_fan_cn_14, 0);
+    lv_obj_set_style_text_align(s_fan_caption_label, LV_TEXT_ALIGN_CENTER, 0);
+
+    s_fan_mode_row = fan_row_create(s_fan_stage, 174);
+    s_fan_mode_label = lv_label_create(s_fan_mode_row);
+    lv_obj_set_pos(s_fan_mode_label, 10, 6);
+    lv_label_set_text(s_fan_mode_label, "模式");
+    lv_obj_set_style_text_font(s_fan_mode_label, &ui_font_fan_cn_14, 0);
+
+    s_fan_mode_value = lv_label_create(s_fan_mode_row);
+    lv_obj_set_size(s_fan_mode_value, 100, 20);
+    lv_obj_set_pos(s_fan_mode_value, 98, 4);
+    lv_label_set_text(s_fan_mode_value, "自动");
+    lv_obj_set_style_text_font(s_fan_mode_value, &ui_font_fan_cn_16, 0);
+    lv_obj_set_style_text_align(s_fan_mode_value, LV_TEXT_ALIGN_RIGHT, 0);
+
+    s_fan_speed_row = fan_row_create(s_fan_stage, 206);
+    s_fan_speed_label = lv_label_create(s_fan_speed_row);
+    lv_obj_set_pos(s_fan_speed_label, 10, 6);
+    lv_label_set_text(s_fan_speed_label, "转速");
+    lv_obj_set_style_text_font(s_fan_speed_label, &ui_font_fan_cn_14, 0);
+
+    s_fan_speed_value = lv_label_create(s_fan_speed_row);
+    lv_obj_set_size(s_fan_speed_value, 120, 20);
+    lv_obj_set_pos(s_fan_speed_value, 78, 4);
+    lv_label_set_text(s_fan_speed_value, "自动");
+    lv_obj_set_style_text_font(s_fan_speed_value, &ui_font_fan_cn_16, 0);
+    lv_obj_set_style_text_align(s_fan_speed_value, LV_TEXT_ALIGN_RIGHT, 0);
+}
+
+static void refresh_fan_page(void)
+{
+    if (!object_ok(s_fan_stage)) return;
+    const bool light = s_fan_is_light;
+    const lv_color_t accent = light ? lv_color_hex(0x00798B) : lv_color_hex(0x22D3EE);
+    const lv_color_t text = light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB);
+    const lv_color_t muted = light ? lv_color_hex(0x587277) : lv_color_hex(0x91AAB0);
+    const lv_color_t panel = light ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x081217);
+    const lv_color_t border = light ? lv_color_hex(0xB8CCC7) : lv_color_hex(0x17323A);
+
+    lv_obj_set_style_text_color(s_fan_title, accent, 0);
+    lv_obj_set_style_bg_color(s_fan_rule, border, 0);
+    lv_obj_set_style_bg_opa(s_fan_rule, LV_OPA_COVER, 0);
+    lv_obj_set_style_arc_color(s_fan_arc, border, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_fan_arc, accent, LV_PART_INDICATOR);
+    lv_obj_set_style_text_color(s_fan_percent_label, text, 0);
+    lv_obj_set_style_text_color(s_fan_caption_label, muted, 0);
+
+    lv_obj_t *rows[] = {s_fan_mode_row, s_fan_speed_row};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        lv_obj_set_style_bg_color(rows[i], panel, 0);
+        lv_obj_set_style_bg_opa(rows[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(rows[i], border, 0);
+    }
+    lv_obj_set_style_text_color(s_fan_mode_label, muted, 0);
+    lv_obj_set_style_text_color(s_fan_speed_label, muted, 0);
+    lv_obj_set_style_text_color(s_fan_mode_value, text, 0);
+    lv_obj_set_style_text_color(s_fan_speed_value, accent, 0);
+
+    app_settings_t *cfg = settings_get();
+    int actual = cfg->fan_auto ? 30 : cfg->fan_speed;
+    if (s_edit_mode == EDIT_FAN_SPEED) actual = cfg->fan_speed;
+    if (actual < 0) actual = 0;
+    if (actual > 100) actual = 100;
+    lv_arc_set_value(s_fan_arc, actual);
+
+    char percent[8];
+    snprintf(percent, sizeof(percent), "%d%%", actual);
+    set_label_text(s_fan_percent_label, percent);
+    set_label_text(s_fan_mode_value, cfg->fan_auto ? "自动" : "手动");
+    if (s_edit_mode == EDIT_FAN_SPEED) {
+        char speed[18];
+        snprintf(speed, sizeof(speed), "调节 %d%%", cfg->fan_speed);
+        set_label_text(s_fan_speed_value, speed);
+    } else if (cfg->fan_auto) {
+        char speed[18];
+        snprintf(speed, sizeof(speed), "自动 %d%%", actual);
+        set_label_text(s_fan_speed_value, speed);
+    } else {
+        char speed[12];
+        snprintf(speed, sizeof(speed), "%d%%", cfg->fan_speed);
+        set_label_text(s_fan_speed_value, speed);
+    }
+}
+
+static void open_fan_page(bool light)
+{
+    s_fan_is_light = light;
+    fan_apply_idle();
+    navigate_to(SCR_FAN, LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
+}
+
 static void init_screen_for(ui_screen_id_t id)
 {
     switch (id) {
@@ -651,6 +905,7 @@ static void init_screen_for(ui_screen_id_t id)
     case SCR_DISPLAY_LIGHT: ui_displaylight_screen_init(); break;
     case SCR_SYSTEM_DARK: ui_systemdark_screen_init(); break;
     case SCR_SYSTEM_LIGHT: ui_systemlight_screen_init(); break;
+    case SCR_FAN: fan_screen_init(); refresh_fan_page(); break;
     case SCR_MONITOR: monitor_screen_init(); break;
     default: break;
     }
@@ -677,7 +932,10 @@ static void prepare_screen_for_display(ui_screen_id_t id)
 
     if (lv_obj_get_parent(stage) != root) return;
 
-    if (id == SCR_MENU_DARK || id == SCR_MENU_LIGHT) menu_history_ensure(id);
+    if (id == SCR_MENU_DARK || id == SCR_MENU_LIGHT) {
+        menu_history_ensure(id);
+        menu_fan_ensure(id);
+    }
     lv_obj_set_size(stage, UI_WIDTH, UI_HEIGHT);
     lv_obj_set_pos(stage, 0, 0);
     lv_obj_update_layout(root);
@@ -962,7 +1220,7 @@ static void show_toast(const char *text)
 
     lv_obj_t *label = lv_label_create(s_toast);
     lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, &ui_font_prompt_cn_16, 0);
+    lv_obj_set_style_text_font(label, s_screen_id == SCR_FAN ? &ui_font_fan_cn_16 : &ui_font_prompt_cn_16, 0);
     lv_obj_set_style_text_color(label, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
     lv_obj_center(label);
     lv_obj_set_style_opa(s_toast, LV_OPA_TRANSP, 0);
@@ -995,6 +1253,16 @@ static void finish_edit_mode(bool commit)
             need_refresh = true;
         }
         s_brightness_dirty = false;
+    }
+    if (s_fan_speed_dirty) {
+        if (commit) {
+            need_save = true;
+        } else {
+            settings_get()->fan_speed = s_edit_fan_speed_backup;
+            bsp_fan_set(fan_manual_speed());
+            need_refresh = true;
+        }
+        s_fan_speed_dirty = false;
     }
     if (need_save) {
         settings_save();
@@ -1228,6 +1496,7 @@ static void handle_history_key(button_id_t key, bool repeat)
 
 static void navigate_home(void)
 {
+    fan_apply_idle();
     finish_edit_mode(true);
     init_screen_for(SCR_HOME);
     prepare_screen_for_display(SCR_HOME);
@@ -1289,6 +1558,9 @@ static void navigate_to(ui_screen_id_t target, int animation)
     case SCR_SYSTEM_LIGHT:
         _ui_screen_change_ex(&aidogui_ui.systemlight.root, animation, 220, 0, false, true);
         break;
+    case SCR_FAN:
+        _ui_screen_change_ex(&s_fan_root, animation, 220, 0, false, true);
+        break;
     default:
         break;
     }
@@ -1320,6 +1592,7 @@ static void cancel_measure_timer(void)
 
 static void show_result(void)
 {
+    fan_apply_result();
     cancel_measure_timer();
     bool saved = history_capture_current();
     sensor_data_t d;
@@ -1346,6 +1619,7 @@ static void measure_done_cb(lv_timer_t *timer)
 
 static void start_measurement(void)
 {
+    fan_apply_detection();
     finish_edit_mode(true);
     init_screen_for(SCR_DETECTION);
     prepare_screen_for_display(SCR_DETECTION);
@@ -1662,6 +1936,7 @@ static void refresh_values_for(ui_screen_id_t id)
     case SCR_DISPLAY_LIGHT: refresh_display(id); break;
     case SCR_SYSTEM_DARK:
     case SCR_SYSTEM_LIGHT: refresh_system(id); break;
+    case SCR_FAN: refresh_fan_page(); break;
     default: break;
     }
 }
@@ -1752,6 +2027,17 @@ static void brightness_adjust(int delta)
     refresh_display(s_screen_id);
 }
 
+static void fan_speed_adjust(int delta)
+{
+    int value = (int)settings_get()->fan_speed + delta;
+    if (value < 0) value = 0;
+    if (value > 100) value = 100;
+    settings_get()->fan_speed = (uint8_t)value;
+    s_fan_speed_dirty = true;
+    if (!settings_get()->fan_auto) bsp_fan_set((uint8_t)value);
+    refresh_fan_page();
+}
+
 static void rotate_display(int direction)
 {
     app_settings_t *cfg = settings_get();
@@ -1831,10 +2117,13 @@ static void handle_menu_key(button_id_t key)
                         LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
             break;
         case 5:
+            open_fan_page(light);
+            break;
+        case 6:
             navigate_to(light ? SCR_SYSTEM_LIGHT : SCR_SYSTEM_DARK,
                         LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
             break;
-        case 6:
+        case 7:
             open_history_overlay();
             break;
         default:
@@ -1877,6 +2166,44 @@ static void handle_audio_key(button_id_t key, bool repeat)
         }
     } else if (key == BTN_BACK) {
         navigate_to(screen_uses_light(s_screen_id) ? SCR_MENU_LIGHT : SCR_MENU_DARK,
+                    LV_SCREEN_LOAD_ANIM_MOVE_LEFT);
+    }
+}
+
+static void handle_fan_key(button_id_t key, bool repeat)
+{
+    (void)repeat;
+    app_settings_t *cfg = settings_get();
+    if (s_edit_mode == EDIT_FAN_SPEED) {
+        if (key == BTN_RIGHT) fan_speed_adjust(5);
+        else if (key == BTN_LEFT) fan_speed_adjust(-5);
+        else if (key == BTN_OK) finish_edit_mode(true);
+        else if (key == BTN_BACK) finish_edit_mode(false);
+        return;
+    }
+    if (key == BTN_LEFT) {
+        focus_move(-1);
+    } else if (key == BTN_RIGHT) {
+        focus_move(1);
+    } else if (key == BTN_OK) {
+        if (s_focus_index == 0) {
+            cfg->fan_auto = !cfg->fan_auto;
+            settings_save();
+            fan_apply_idle();
+            refresh_fan_page();
+            show_toast(cfg->fan_auto ? "自动模式" : "手动模式");
+        } else if (s_focus_index == 1) {
+            cfg->fan_auto = false;
+            settings_save();
+            s_edit_fan_speed_backup = cfg->fan_speed;
+            s_fan_speed_dirty = false;
+            s_edit_mode = EDIT_FAN_SPEED;
+            bsp_fan_set(cfg->fan_speed);
+            refresh_fan_page();
+            show_toast("调节转速");
+        }
+    } else if (key == BTN_BACK) {
+        navigate_to(s_fan_is_light ? SCR_MENU_LIGHT : SCR_MENU_DARK,
                     LV_SCREEN_LOAD_ANIM_MOVE_LEFT);
     }
 }
@@ -1994,6 +2321,9 @@ static void handle_key(button_id_t key, bool repeat)
     case SCR_AUDIO_LIGHT:
         handle_audio_key(key, repeat);
         break;
+    case SCR_FAN:
+        handle_fan_key(key, repeat);
+        break;
     case SCR_DISPLAY_DARK:
     case SCR_DISPLAY_LIGHT:
         handle_display_key(key, repeat);
@@ -2016,6 +2346,7 @@ static void input_timer_cb(lv_timer_t *timer)
         if (s_screen_off) {
             s_screen_off = false;
             bsp_backlight_set(settings_get()->brightness);
+            fan_apply_idle();
             buttons_cancel_repeat();
             continue;
         }
@@ -2138,12 +2469,19 @@ esp_err_t app_ui_init(void)
 #if APP_UI_SELF_TEST
     lv_timer_create(selftest_timer_cb, 900, NULL);
 #endif
+    fan_apply_idle();
     ESP_LOGI(TAG, "AiDoGUI UI + 4 键适配已启动");
     return ESP_OK;
+}
+
+void app_ui_preview_fan_page(void)
+{
+    open_fan_page(s_light_theme);
 }
 
 void app_ui_screen_off(void)
 {
     s_screen_off = true;
+    bsp_fan_set(0);
     bsp_backlight(false);
 }

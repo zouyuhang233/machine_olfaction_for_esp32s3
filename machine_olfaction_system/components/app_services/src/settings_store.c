@@ -21,6 +21,8 @@ static void set_defaults(void)
     s_settings.voice_prompt = true;
     s_settings.brightness = 100;
     s_settings.rotation = 0;
+    s_settings.fan_auto = true;
+    s_settings.fan_speed = 50;
     s_settings.modbus_addr = 1;
     s_settings.modbus_baud = 115200;
     strncpy(s_settings.server, "mqtt://192.168.1.100", sizeof(s_settings.server) - 1);
@@ -58,6 +60,8 @@ esp_err_t settings_store_init(void)
     if (nvs_get_u8(s_nvs, "prompt", &u8) == ESP_OK) s_settings.voice_prompt = u8;
     if (nvs_get_u8(s_nvs, "bright", &u8) == ESP_OK) s_settings.brightness = u8;
     if (nvs_get_u8(s_nvs, "rotation", &u8) == ESP_OK) s_settings.rotation = u8 & 3;
+    if (nvs_get_u8(s_nvs, "fan_auto", &u8) == ESP_OK) s_settings.fan_auto = u8;
+    if (nvs_get_u8(s_nvs, "fan_speed", &u8) == ESP_OK) s_settings.fan_speed = u8;
     if (nvs_get_u8(s_nvs, "mb_addr", &u8) == ESP_OK) s_settings.modbus_addr = u8;
     if (nvs_get_u32(s_nvs, "mb_baud", &u32) == ESP_OK) s_settings.modbus_baud = u32;
     len = sizeof(s_settings.server);
@@ -67,6 +71,7 @@ esp_err_t settings_store_init(void)
     if (s_settings.volume > 100) s_settings.volume = 100;
     if (s_settings.brightness < 10) s_settings.brightness = 10;
     if (s_settings.brightness > 100) s_settings.brightness = 100;
+    if (s_settings.fan_speed > 100) s_settings.fan_speed = 100;
     s_settings.rotation &= 3;
     if (migrate_rotation) s_settings.rotation = 0;
     if (s_settings.modbus_addr < 1) s_settings.modbus_addr = 1;
@@ -75,9 +80,10 @@ esp_err_t settings_store_init(void)
     if (migrate_rotation) {
         settings_save();
     }
-    ESP_LOGI(TAG, "设置已加载: wifi=%d ble=%d vol=%d rot=%d",
+    ESP_LOGI(TAG, "设置已加载: wifi=%d ble=%d vol=%d rot=%d fan_auto=%d fan=%d",
              s_settings.wifi_enabled, s_settings.ble_enabled,
-             s_settings.volume, s_settings.rotation);
+             s_settings.volume, s_settings.rotation,
+             s_settings.fan_auto, s_settings.fan_speed);
     return ESP_OK;
 }
 
@@ -95,6 +101,8 @@ esp_err_t settings_save(void)
     err |= nvs_set_u8(s_nvs, "prompt", s_settings.voice_prompt);
     err |= nvs_set_u8(s_nvs, "bright", s_settings.brightness);
     err |= nvs_set_u8(s_nvs, "rotation", s_settings.rotation);
+    err |= nvs_set_u8(s_nvs, "fan_auto", s_settings.fan_auto);
+    err |= nvs_set_u8(s_nvs, "fan_speed", s_settings.fan_speed);
     err |= nvs_set_u8(s_nvs, "disp_ver", 2);
     err |= nvs_set_u8(s_nvs, "mb_addr", s_settings.modbus_addr);
     err |= nvs_set_u32(s_nvs, "mb_baud", s_settings.modbus_baud);

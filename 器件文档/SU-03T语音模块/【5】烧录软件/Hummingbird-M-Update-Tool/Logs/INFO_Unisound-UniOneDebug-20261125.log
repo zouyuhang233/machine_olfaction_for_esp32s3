@@ -1,0 +1,5 @@
+Log file created at: 2026/11/25 22:27:36  PID: 25628
+Running on machine: ×ÞÓîº½
+Log line format: [IWEF]mmdd hh:mm:ss.uuuuuu threadid file:line] msg
+I1125 22:27:36.935599 37628 code_page.cpp:268] in function[Unisound::OutputDebugPrintf], version: V1.0.1 
+ 

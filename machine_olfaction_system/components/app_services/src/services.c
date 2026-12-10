@@ -7,6 +7,9 @@
 #include "app_settings.h"
 #include "bme690.h"
 #include "driver/uart.h"
+#include "i2c_bus.h"
+#include "mq137.h"
+#include "scd41.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
@@ -16,12 +19,16 @@
 #include "freertos/task.h"
 #include "nvs.h"
 #include "settings_store.h"
+#include "ble_debug.h"
+#include "board_pins.h"
 
 static const char *TAG = "services";
 
 #define SENSOR_RETRY_MS      10000
 #define SENSOR_TASK_STACK    6144
 #define SENSOR_TASK_PRIO     5
+#define AUX_TASK_STACK       4096
+#define AUX_TASK_PRIO        4
 
 #define SU03T_UART_PORT      UART_NUM_1
 #define SU03T_UART_TX_GPIO   15
@@ -38,6 +45,8 @@ typedef struct {
 
 static sensor_cache_t s_sensor_cache;
 static SemaphoreHandle_t s_sensor_lock;
+static SemaphoreHandle_t s_aux_lock;
+static aux_gas_data_t s_aux_cache;
 
 static QueueHandle_t s_audio_queue;
 static bool s_audio_ready;
@@ -213,6 +222,37 @@ static void sensor_cache_mark_failed(bool present)
     xSemaphoreGive(s_sensor_lock);
 }
 
+
+static void serial_debug_publish_sample(const bme690_sample_t *sample, uint32_t sample_count)
+{
+    char temp[24], humi[24], press[24], rs[24];
+    if (sample->valid && isfinite(sample->temperature_c))
+        snprintf(temp, sizeof(temp), "%.2f", sample->temperature_c);
+    else
+        strcpy(temp, "null");
+    if (sample->valid && isfinite(sample->humidity_pct))
+        snprintf(humi, sizeof(humi), "%.2f", sample->humidity_pct);
+    else
+        strcpy(humi, "null");
+    if (sample->valid && isfinite(sample->pressure_hpa))
+        snprintf(press, sizeof(press), "%.2f", sample->pressure_hpa);
+    else
+        strcpy(press, "null");
+    if (sample->gas_valid && isfinite(sample->gas_resistance_ohm))
+        snprintf(rs, sizeof(rs), "%.2f", sample->gas_resistance_ohm / 1000.0f);
+    else
+        strcpy(rs, "null");
+
+    ESP_LOGI(TAG,
+             "OLF_JSON {\"type\":\"sensor\",\"ms\":%lld,\"temp_c\":%s,\"humidity_pct\":%s,"
+             "\"pressure_hpa\":%s,\"gas_kohm\":%s,\"valid\":%s,\"gas_valid\":%s,"
+             "\"present\":true,\"chip_id\":%u,\"variant_id\":%u,\"sample\":%lu}",
+             (long long)(esp_timer_get_time() / 1000), temp, humi, press, rs,
+             sample->valid ? "true" : "false", sample->gas_valid ? "true" : "false",
+             (unsigned)sample->chip_id, (unsigned)sample->variant_id,
+             (unsigned long)sample_count);
+}
+
 static void sensor_task(void *arg)
 {
     (void)arg;
@@ -252,6 +292,7 @@ static void sensor_task(void *arg)
         if (err == ESP_OK) {
             sensor_cache_store(&sample);
             good_samples++;
+            serial_debug_publish_sample(&sample, good_samples);
             if (good_samples == 1 || (good_samples % 10U) == 0U) {
                 ESP_LOGI(TAG, "BME690 #%lu: %.2f°C %.2f%% %.2f hPa Rs=%.1f kΩ %s",
                          (unsigned long)good_samples,
@@ -274,12 +315,74 @@ static void sensor_task(void *arg)
     }
 }
 
+static void aux_cache_refresh(void)
+{
+    scd41_data_t scd = {0};
+    mq137_data_t mq = {0};
+    scd41_get(&scd);
+    mq137_get(&mq);
+
+    if (s_aux_lock == NULL || xSemaphoreTake(s_aux_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+    s_aux_cache.scd41 = scd;
+    s_aux_cache.mq137 = mq;
+    xSemaphoreGive(s_aux_lock);
+}
+
+static void aux_sensor_task(void *arg)
+{
+    (void)arg;
+    uint32_t tick = 0;
+
+    for (;;) {
+        (void)scd41_poll();
+        (void)mq137_poll();
+        aux_cache_refresh();
+
+        if ((tick++ % 10U) == 0U) {
+            scd41_data_t scd = {0};
+            mq137_data_t mq = {0};
+            scd41_get(&scd);
+            mq137_get(&mq);
+
+            char rs_text[24] = "--";
+            if (mq.valid && isfinite(mq.rs_kohm)) {
+                snprintf(rs_text, sizeof(rs_text), "%.1f kΩ", mq.rs_kohm);
+            }
+
+            const char *mq_state = !mq.ads1115_present ? "N/A" :
+                                   (!mq.heater_on ? "OFF" : (mq.valid ? "OK" : "WARM"));
+            ESP_LOGI(TAG,
+                     "AUX: SCD41=%s CO2=%u ppm | ADS1115=%s MQ137=%s raw=%u V=%.3f Rs=%s heater=%s warmup=%lu ms",
+                     scd.present ? (scd.valid ? "OK" : "WAIT") : "N/A",
+                     (unsigned)scd.co2_ppm,
+                     mq.ads1115_present ? "OK" : "N/A",
+                     mq_state,
+                     (unsigned)mq.adc_raw,
+                     mq.sensor_voltage_v,
+                     rs_text,
+                     mq.heater_on ? "ON" : "OFF",
+                     (unsigned long)mq.warmup_remaining_ms);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 void services_init(void)
 {
     sensor_cache_reset();
+    esp_err_t i2c_err = i2c_bus_init();
+    if (i2c_err != ESP_OK) {
+        ESP_LOGE(TAG, "共享 I²C 初始化失败: %s", esp_err_to_name(i2c_err));
+    }
     s_sensor_lock = xSemaphoreCreateMutex();
+    s_aux_lock = xSemaphoreCreateMutex();
     history_init();
     audio_init();
+    ble_debug_init();
+    ble_debug_set_enabled(settings_get()->ble_enabled);
 
     if (s_sensor_lock == NULL) {
         ESP_LOGE(TAG, "传感器缓存互斥锁创建失败");
@@ -289,6 +392,16 @@ void services_init(void)
     } else {
         ESP_LOGI(TAG, "BME690 采集任务已启动（每 %d ms 一次 forced 测量）",
                  BME690_SAMPLE_PERIOD_MS);
+    }
+
+    if (s_aux_lock == NULL) {
+        ESP_LOGE(TAG, "辅助气体缓存互斥锁创建失败");
+    } else if (xTaskCreate(aux_sensor_task, "aux_gas", AUX_TASK_STACK,
+                           NULL, AUX_TASK_PRIO, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "辅助气体探测任务创建失败");
+    } else {
+        ESP_LOGI(TAG, "辅助气体探测任务已启动：SCD41 0x%02X, ADS1115 0x%02X, MQ137 GPIO%d",
+                 BOARD_SCD4X_I2C_ADDR, BOARD_ADS1115_I2C_ADDR, BOARD_MQ137_HEATER_GPIO);
     }
 
     ESP_LOGI(TAG, "SU-03T UART1 ready: TX GPIO15, RX GPIO16, 9600 8N1");
@@ -339,6 +452,39 @@ const char *sensor_status_text(void)
         return "BME690 读取失败";
     }
     return d.gas_valid ? "BME690 正常" : "BME690 温湿度正常/Rs无效";
+}
+
+void aux_gas_get(aux_gas_data_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->scd41.last_error = ESP_ERR_INVALID_STATE;
+    out->mq137.last_error = ESP_ERR_INVALID_STATE;
+    out->mq137.rs_kohm = NAN;
+
+    if (s_aux_lock == NULL || xSemaphoreTake(s_aux_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+    *out = s_aux_cache;
+    xSemaphoreGive(s_aux_lock);
+}
+
+const char *aux_gas_status_text(void)
+{
+    aux_gas_data_t d;
+    aux_gas_get(&d);
+    if (!d.scd41.present && !d.mq137.ads1115_present) {
+        return "辅助气体传感器未接入";
+    }
+    if (d.scd41.present && d.mq137.ads1115_present) {
+        return "SCD41/MQ137 已接入";
+    }
+    if (d.scd41.present) {
+        return "SCD41 已接入/MQ137 未接入";
+    }
+    return "ADS1115 已接入/SCD41 未接入";
 }
 
 bool net_wifi_enabled(void)
@@ -402,12 +548,12 @@ void net_ble_set_enabled(bool en)
     }
     s->ble_enabled = en;
     settings_save();
+    ble_debug_set_enabled(en);
 }
 
 bool net_ble_connected(void)
 {
-    /* 真实 BLE 连接事件接入前不得伪造成已连接。 */
-    return false;
+    return ble_debug_is_connected();
 }
 
 const char *net_ble_status_text(void)
@@ -421,7 +567,7 @@ const char *net_ble_status_text(void)
 
 const char *net_ble_name(void)
 {
-    return "Olfaction-01";
+    return ble_debug_device_name();
 }
 
 bool audio_prompt_enabled(void)
@@ -442,11 +588,21 @@ uint8_t audio_volume(void)
 
 void audio_set_volume(uint8_t v)
 {
-    if (v > 100) {
-        v = 100;
-    }
+    if (v > 100) v = 100;
     settings_get()->volume = v;
     settings_save();
+}
+
+/* 队列长度为 8，禁止使用只适用于长度 1 队列的 xQueueOverwrite()。 */
+static bool audio_enqueue(uint8_t msgno, bool replace_oldest)
+{
+    if (!s_audio_ready || s_audio_queue == NULL) return false;
+    if (xQueueSend(s_audio_queue, &msgno, 0) == pdTRUE) return true;
+    if (!replace_oldest) return false;
+
+    uint8_t discarded = 0;
+    (void)xQueueReceive(s_audio_queue, &discarded, 0);
+    return xQueueSend(s_audio_queue, &msgno, 0) == pdTRUE;
 }
 
 static void audio_tx_task(void *arg)
@@ -458,9 +614,9 @@ static void audio_tx_task(void *arg)
         const uint8_t frame[] = {0xAA, 0x55, msgno, 0x55, 0xAA};
         int written = uart_write_bytes(SU03T_UART_PORT, frame, sizeof(frame));
         if (written == (int)sizeof(frame)) {
-            ESP_LOGI(TAG, "SU-03T prompt frame sent");
+            ESP_LOGI(TAG, "SU-03T frame sent: msg=%u", (unsigned)msgno);
         } else {
-            ESP_LOGW(TAG, "SU-03T prompt frame failed");
+            ESP_LOGW(TAG, "SU-03T frame failed: msg=%u written=%d", (unsigned)msgno, written);
         }
         vTaskDelay(pdMS_TO_TICKS(SU03T_TX_GAP_MS));
     }
@@ -468,7 +624,7 @@ static void audio_tx_task(void *arg)
 
 static void audio_init(void)
 {
-    s_audio_queue = xQueueCreate(1, sizeof(uint8_t));
+    s_audio_queue = xQueueCreate(8, sizeof(uint8_t));
     if (s_audio_queue == NULL) {
         ESP_LOGE(TAG, "SU-03T queue create failed");
         return;
@@ -515,7 +671,7 @@ bool audio_prompt_play(audio_prompt_id_t prompt)
     if ((unsigned)prompt >= (unsigned)AUDIO_PROMPT_COUNT) return false;
     if (prompt != AUDIO_PROMPT_TEST && !audio_prompt_enabled()) return false;
     uint8_t msgno = s_audio_msgno[prompt];
-    return xQueueOverwrite(s_audio_queue, &msgno) == pdTRUE;
+    return audio_enqueue(msgno, true);
 }
 
 void audio_play_test(void)

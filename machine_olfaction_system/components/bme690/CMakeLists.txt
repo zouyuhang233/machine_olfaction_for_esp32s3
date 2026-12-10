@@ -7,6 +7,6 @@ idf_component_register(
         "bosch"
     REQUIRES
         bsp
-        driver
+        i2c_bus
         esp_timer
 )
