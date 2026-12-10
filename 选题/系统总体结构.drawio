@@ -1,6 +1,6 @@
 <mxfile host="app.diagrams.net">
   <diagram id="system-architecture" name="系统总体结构">
-    <mxGraphModel dx="1600" dy="950" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="950" math="0" shadow="0">
+    <mxGraphModel dx="1600" dy="950" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="1140" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -115,6 +115,24 @@
               <mxPoint x="940" y="480" />
             </Array>
           </mxGeometry>
+        </mxCell>
+        <mxCell id="platform_group" value="云端 / 上位机平台" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#000000;fontColor=#000000;strokeWidth=2;fontSize=18;fontFamily=Microsoft YaHei;align=center;verticalAlign=top;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="960" y="950" width="480" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="plat1" value="数据集 / 测试集网站&lt;br&gt;上传 / 标注 / 批量评测" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#000000;fontColor=#000000;strokeWidth=1.5;fontSize=14;fontFamily=Microsoft YaHei;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="975" y="1000" width="105" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="plat2" value="可视化识别网站&lt;br&gt;曲线 / 结果 / 告警" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#000000;fontColor=#000000;strokeWidth=1.5;fontSize=14;fontFamily=Microsoft YaHei;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1090" y="1000" width="105" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="plat3" value="微信小程序&lt;br&gt;移动查看 / 提醒" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#000000;fontColor=#000000;strokeWidth=1.5;fontSize=14;fontFamily=Microsoft YaHei;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1205" y="1000" width="105" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="plat4" value="PC 上位机&lt;br&gt;BLE / 串口 / Modbus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#000000;fontColor=#000000;strokeWidth=1.5;fontSize=14;fontFamily=Microsoft YaHei;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1320" y="1000" width="105" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="e12" value="Wi-Fi / BLE / USB" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#000000;strokeWidth=2;endArrow=block;endFill=1;fontColor=#000000;fontSize=13;fontFamily=Microsoft YaHei;" edge="1" parent="1" source="ui_group" target="platform_group">
+          <mxGeometry relative="1" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>
