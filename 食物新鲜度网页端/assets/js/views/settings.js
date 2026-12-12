@@ -1,9 +1,8 @@
 /* 设置：iOS 26 极简分组（外观、云端数据、记录管理） */
 
-import { $, el } from '../dom.js';
+import { $ } from '../dom.js';
 import * as store from '../store.js';
 import { alertDialog, hydrateIcons, iconRow, segmented, toast, watchCollapse } from '../ui.js';
-import { openDiagnostics } from './diagnostics.js';
 
 export function SettingsView() {
   let root;
@@ -107,28 +106,6 @@ export function SettingsView() {
           store.syncFromServer();
           toast('已同步最新云端统计');
         },
-      }),
-      iconRow({
-        iconName: 'download',
-        tone: 'blue',
-        title: '导出历史 CSV',
-        sub: '下载近 60 分钟数据库传感器数据',
-        chevron: true,
-        onClick: () => {
-          if (!dbReady) {
-            toast('云端数据库未就绪');
-            return;
-          }
-          window.open(store.getExportCsvUrl(60), '_blank');
-        },
-      }),
-      iconRow({
-        iconName: 'doc',
-        tone: 'grey',
-        title: '通信日志',
-        sub: '查看实时 JSON 原始帧',
-        chevron: true,
-        onClick: openDiagnostics,
       }),
     );
     hydrateIcons(refs.dataCard);

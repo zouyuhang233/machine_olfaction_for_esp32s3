@@ -23,20 +23,21 @@ export function DeviceView() {
 
       <h2 class="lg-title" data-collapse-anchor>设备</h2>
 
+      <section class="device-head">
+        <img class="device-head__avatar" src="assets/icons/logo.png" alt="">
+        <div class="device-head__id">
+          <div class="device-head__name" id="heroName">Olfaction-ESP32</div>
+          <div class="device-head__meta">
+            <span id="heroSource">BME690 + SCD41</span><i></i><span id="heroInterval">1 秒同步</span>
+          </div>
+        </div>
+        <div class="device-head__status" id="heroStatus"><span class="dot dot--grey"></span><span>离线</span></div>
+      </section>
+
       <section class="hero" id="hero">
         <div class="hero__aura" aria-hidden="true">
           <span class="hero__blob hero__blob--a"></span>
           <span class="hero__blob hero__blob--b"></span>
-        </div>
-        <div class="hero__top">
-          <img class="hero__avatar" src="assets/icons/logo.png" alt="">
-          <div class="hero__id">
-            <div class="hero__name" id="heroName">Olfaction-ESP32</div>
-            <div class="hero__meta">
-              <span id="heroSource">BME690 + SCD41</span><i></i><span id="heroInterval">1 秒同步</span>
-            </div>
-          </div>
-          <div class="hero__status" id="heroStatus"><span class="dot dot--grey"></span><span>离线</span></div>
         </div>
 
         <div class="hero__primary">
