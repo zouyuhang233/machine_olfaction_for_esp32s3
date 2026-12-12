@@ -57,7 +57,7 @@ function createHeroEngine(theme: 'dark' | 'light'): HeroEngine {
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 100);
-  camera.position.set(0, 0.12, 7.2);
+  camera.position.set(0, 0.1, 7.8);
 
   // 电影级多点布光
   scene.add(new THREE.AmbientLight(isDark ? 0x94a3b8 : 0xe2e8f0, isDark ? 0.62 : 1.02));
@@ -332,14 +332,14 @@ function createHeroEngine(theme: 'dark' | 'light'): HeroEngine {
       renderer.setSize(w, h);
 
       const vFovRad = THREE.MathUtils.degToRad(camera.fov);
-      const visibleHeight = 2 * Math.tan(vFovRad / 2) * 7.2;
+      const visibleHeight = 2 * Math.tan(vFovRad / 2) * 7.8;
       const visibleWidth = visibleHeight * (w / h);
       if (w >= 1024) {
-        stageAnchor.position.set(Math.min(2.65, visibleWidth * offsetRatio), 0.04, 0);
-        stageAnchor.scale.setScalar(Math.max(0.92, Math.min(1.12, w / 1280)));
+        stageAnchor.position.set(Math.min(2.75, visibleWidth * offsetRatio), 0.06, 0);
+        stageAnchor.scale.setScalar(Math.max(0.78, Math.min(0.92, (w / 1280) * 0.85)));
       } else {
-        stageAnchor.position.set(0, -0.35, 0);
-        stageAnchor.scale.setScalar(0.84);
+        stageAnchor.position.set(0, -0.3, 0);
+        stageAnchor.scale.setScalar(0.74);
       }
     };
 
@@ -453,7 +453,7 @@ function createHeroEngine(theme: 'dark' | 'light'): HeroEngine {
       root.rotation.y += (targetY - root.rotation.y) * 0.08;
       root.rotation.x += (targetX - root.rotation.x) * 0.08;
 
-      const targetZ = 7.2 - scrollFactor * 0.85;
+      const targetZ = 7.8 - scrollFactor * 0.8;
       camera.position.z += (targetZ - camera.position.z) * 0.06;
 
       renderer.render(scene, camera);
