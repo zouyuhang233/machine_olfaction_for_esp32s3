@@ -395,7 +395,7 @@ void MainWindow::buildUi()
     titles->setSpacing(2);
     auto *title = new QLabel(QStringLiteral("MSF-TM FFE"), header);
     title->setObjectName(QStringLiteral("appTitle"));
-    auto *subtitle = new QLabel(QStringLiteral("多传感器融合 · 温度调制 · 端侧食物新鲜度判别 · BLE / 串口"), header);
+    auto *subtitle = new QLabel(QStringLiteral("多传感器融合 · 温度调制 · 端侧食物新鲜度判别"), header);
     subtitle->setObjectName(QStringLiteral("appSubtitle"));
     titles->addWidget(title);
     titles->addWidget(subtitle);
