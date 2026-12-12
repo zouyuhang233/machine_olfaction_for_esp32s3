@@ -27,8 +27,10 @@ typedef struct {
     float humi_pct;
     float pressure_hpa;
     float rs_kohm;
+    uint16_t co2_ppm;
     bool valid;
     bool gas_valid;
+    bool co2_valid;
 } history_record_t;
 
 typedef struct {

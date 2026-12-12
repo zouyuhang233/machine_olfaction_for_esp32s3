@@ -14,7 +14,7 @@
 
 static const char *TAG = "settings_sim";
 static const char *CFG_FILE = "sim_settings.bin";
-static const uint32_t CFG_MAGIC = 0x53494D31u; /* "SIM1" */
+static const uint32_t CFG_MAGIC = 0x53494D32u; /* "SIM2" */
 
 static app_settings_t s_settings;
 
@@ -27,6 +27,7 @@ static void set_defaults(void)
     s_settings.voice_prompt = true;
     s_settings.brightness = 100;
     s_settings.rotation = 0;
+    s_settings.light_theme = false;
     s_settings.fan_auto = true;
     s_settings.fan_speed = 50;
     s_settings.modbus_addr = 1;

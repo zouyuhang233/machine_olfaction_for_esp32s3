@@ -18,6 +18,7 @@
 
 #include "app_ui.h"
 #include "bsp.h"
+#include "buttons.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lcd.h"
@@ -29,6 +30,156 @@ static const char *TAG = "sim";
 
 /* 窗口放大倍数：240x240 太小，放大 2.5 倍看像素细节 */
 #define SIM_ZOOM 250
+
+static bool dump_window_bmp(HWND hwnd, const char *path)
+{
+    RECT rc;
+    if (!GetClientRect(hwnd, &rc)) return false;
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return false;
+
+    HDC hdc_win = GetDC(hwnd);
+    HDC hdc_mem = CreateCompatibleDC(hdc_win);
+    HBITMAP hbmp = CreateCompatibleBitmap(hdc_win, w, h);
+    HGDIOBJ old = SelectObject(hdc_mem, hbmp);
+    PrintWindow(hwnd, hdc_mem, 3);
+
+    BITMAPINFOHEADER bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.biSize = sizeof(bi);
+    bi.biWidth = w;
+    bi.biHeight = h; /* bottom-up BMP */
+    bi.biPlanes = 1;
+    bi.biBitCount = 24;
+    bi.biCompression = BI_RGB;
+
+    int stride = ((w * 3 + 3) & ~3);
+    size_t img_size = (size_t)stride * (size_t)h;
+    unsigned char *pixels = (unsigned char *)malloc(img_size);
+    bool ok = false;
+    if (pixels != NULL) {
+        GetDIBits(hdc_mem, hbmp, 0, h, pixels, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+        FILE *fp = fopen(path, "wb");
+        if (fp != NULL) {
+            BITMAPFILEHEADER fh;
+            memset(&fh, 0, sizeof(fh));
+            fh.bfType = 0x4D42;
+            fh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+            fh.bfSize = fh.bfOffBits + (DWORD)img_size;
+            fwrite(&fh, 1, sizeof(fh), fp);
+            fwrite(&bi, 1, sizeof(bi), fp);
+            fwrite(pixels, 1, img_size, fp);
+            fclose(fp);
+            ok = true;
+        }
+        free(pixels);
+    }
+
+    SelectObject(hdc_mem, old);
+    DeleteObject(hbmp);
+    DeleteDC(hdc_mem);
+    ReleaseDC(hwnd, hdc_win);
+    return ok;
+}
+
+typedef struct {
+    int wait_ms;
+    int key; /* -1 = no key */
+    const char *save_name;
+} dump_step_t;
+
+static void pump_lvgl(int ms, int64_t *last_us)
+{
+    const int64_t end_us = esp_timer_get_time() + (int64_t)ms * 1000LL;
+    while (esp_timer_get_time() < end_us) {
+        lv_lock();
+        const int64_t now_us = esp_timer_get_time();
+        const int64_t delta_ms = (now_us - *last_us) / 1000;
+        if (delta_ms > 0) {
+            lv_tick_inc((uint32_t)delta_ms);
+            *last_us += delta_ms * 1000;
+        }
+        lv_timer_handler();
+        lv_unlock();
+        Sleep(5);
+    }
+}
+
+static void run_auto_dump(HWND hwnd, const char *dir, int64_t *last_us)
+{
+    static const dump_step_t steps[] = {
+        {1700, -1,        "01_home.bmp"},
+        {500,  BTN_RIGHT, NULL},
+        {2400, -1,        "02_monitor.bmp"},
+        {500,  BTN_LEFT,  NULL},
+        {600,  BTN_OK,    NULL},
+        {900,  -1,        "03_detection.bmp"},
+        {500,  BTN_OK,    NULL},
+        {800,  -1,        "04_result.bmp"},
+        {500,  BTN_OK,    NULL},
+        {650,  -1,        "05_menu_dark.bmp"},
+        /* 0: 传感器 */
+        {500,  BTN_OK,    NULL},
+        {700,  -1,        "06_sensor_dark.bmp"},
+        {500,  BTN_BACK,  NULL},
+        /* 1: 网络 */
+        {550,  BTN_RIGHT, NULL},
+        {300,  BTN_OK,    NULL},
+        {700,  -1,        "07_network_dark.bmp"},
+        {500,  BTN_BACK,  NULL},
+        /* 2: 蓝牙 */
+        {550,  BTN_RIGHT, NULL},
+        {300,  BTN_OK,    NULL},
+        {700,  -1,        "08_ble_dark.bmp"},
+        {500,  BTN_BACK,  NULL},
+        /* 3: 声音 */
+        {550,  BTN_RIGHT, NULL},
+        {300,  BTN_OK,    NULL},
+        {700,  -1,        "09_audio_dark.bmp"},
+        {500,  BTN_BACK,  NULL},
+        /* 4: 显示 -> 暗色 -> 切浅色 */
+        {550,  BTN_RIGHT, NULL},
+        {300,  BTN_OK,    NULL},
+        {700,  -1,        "10_display_dark.bmp"},
+        {500,  BTN_OK,    NULL},
+        {700,  -1,        "11_display_light.bmp"},
+        {500,  BTN_BACK,  NULL},
+        {600,  -1,        "12_menu_light.bmp"},
+        /* 5: 风扇 (浅色) */
+        {500,  BTN_RIGHT, NULL},
+        {300,  BTN_OK,    NULL},
+        {700,  -1,        "13_fan_light.bmp"},
+        {500,  BTN_BACK,  NULL},
+        /* 6: 系统 (浅色) -> 恢复默认弹窗 */
+        {550,  BTN_RIGHT, NULL},
+        {300,  BTN_OK,    NULL},
+        {700,  -1,        "14_system_light.bmp"},
+        {350,  BTN_RIGHT, NULL},
+        {350,  BTN_RIGHT, NULL},
+        {350,  BTN_OK,    NULL},
+        {600,  -1,        "15_reset_confirm.bmp"},
+        {450,  BTN_BACK,  NULL},
+        {550,  BTN_BACK,  NULL},
+        /* 7: 历史记录 (浅色菜单下打开!) */
+        {550,  BTN_RIGHT, NULL},
+        {300,  BTN_OK,    NULL},
+        {600,  -1,        "16_history_light.bmp"},
+    };
+
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        if (steps[i].key >= 0) {
+            buttons_inject((button_id_t)steps[i].key);
+        }
+        pump_lvgl(steps[i].wait_ms, last_us);
+        if (steps[i].save_name != NULL) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s\\%s", dir, steps[i].save_name);
+            dump_window_bmp(hwnd, path);
+        }
+    }
+    ESP_LOGI(TAG, "自动巡检截屏完成：%s", dir);
+}
 
 int main(void)
 {
@@ -68,6 +219,11 @@ int main(void)
 
     int64_t last_us = esp_timer_get_time();
     HWND hwnd = lv_windows_get_display_window_handle(disp);
+    const char *dump_dir = getenv("SIM_DUMP_DIR");
+    if (dump_dir != NULL && dump_dir[0] != '\0') {
+        run_auto_dump(hwnd, dump_dir, &last_us);
+        return 0;
+    }
     for (;;) {
         /* 关掉窗口就退出，不留后台进程 */
         if (!IsWindow(hwnd)) {

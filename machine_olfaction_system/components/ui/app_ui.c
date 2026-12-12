@@ -120,6 +120,9 @@ static lv_obj_t *s_fan_percent_label;
 static lv_obj_t *s_fan_caption_label;
 static lv_obj_t *s_fan_title;
 static lv_obj_t *s_fan_rule;
+static lv_obj_t *s_fan_status_wifi;
+static lv_obj_t *s_fan_status_bt;
+static lv_obj_t *s_fan_status_bat;
 static lv_obj_t *s_fan_mode_row;
 static lv_obj_t *s_fan_mode_label;
 static lv_obj_t *s_fan_mode_value;
@@ -383,13 +386,37 @@ static lv_obj_t *menu_fan_ensure(ui_screen_id_t id)
     lv_obj_set_style_border_width(button, 1, 0);
     lv_obj_set_style_border_color(button, light ? lv_color_hex(0xB8CCC7) : lv_color_hex(0x17323A), 0);
 
-    lv_obj_t *icon = lv_label_create(button);
-    lv_obj_set_size(icon, 56, 26);
-    lv_obj_set_pos(icon, 4, 10);
-    lv_label_set_text(icon, "FAN");
-    lv_obj_set_style_text_font(icon, &ui_font_ai_ai_font_a2b93e6c2db05d6bbbf6f27d_otf_16, 0);
-    lv_obj_set_style_text_color(icon, light ? lv_color_hex(0x00798B) : lv_color_hex(0x22D3EE), 0);
-    lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *fan_icon = lv_obj_create(button);
+    lv_obj_remove_style_all(fan_icon);
+    lv_obj_set_size(fan_icon, 26, 26);
+    lv_obj_set_pos(fan_icon, 19, 9);
+    lv_obj_remove_flag(fan_icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    const lv_color_t fan_col = light ? lv_color_hex(0x00798B) : lv_color_hex(0x22D3EE);
+    static const int16_t blade_starts[3] = {15, 135, 255};
+    for (int b = 0; b < 3; ++b) {
+        lv_obj_t *blade = lv_arc_create(fan_icon);
+        lv_obj_set_size(blade, 24, 24);
+        lv_obj_center(blade);
+        lv_obj_remove_flag(blade, LV_OBJ_FLAG_CLICKABLE);
+        lv_arc_set_bg_angles(blade, blade_starts[b], blade_starts[b] + 68);
+        lv_arc_set_value(blade, 0);
+        lv_obj_set_style_bg_opa(blade, LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_set_style_border_width(blade, 0, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(blade, 0, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(blade, 4, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(blade, fan_col, LV_PART_MAIN);
+        lv_obj_set_style_arc_rounded(blade, true, LV_PART_MAIN);
+        lv_obj_set_style_arc_opa(blade, LV_OPA_TRANSP, LV_PART_INDICATOR);
+        lv_obj_remove_style(blade, NULL, LV_PART_KNOB);
+    }
+    lv_obj_t *hub = lv_obj_create(fan_icon);
+    lv_obj_remove_style_all(hub);
+    lv_obj_set_size(hub, 6, 6);
+    lv_obj_center(hub);
+    lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(hub, fan_col, 0);
+    lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
 
     lv_obj_t *label = lv_label_create(button);
     lv_obj_set_size(label, 56, 16);
@@ -623,7 +650,7 @@ static void monitor_screen_init(void)
 
     s_monitor_axis_top = lv_label_create(panel);
     lv_obj_set_size(s_monitor_axis_top, 28, 14);
-    lv_obj_set_pos(s_monitor_axis_top, 0, 16);
+    lv_obj_set_pos(s_monitor_axis_top, -2, 19);
     lv_obj_set_style_text_align(s_monitor_axis_top, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text(s_monitor_axis_top, "100");
     lv_obj_set_style_text_font(s_monitor_axis_top, &ui_font_prompt_cn_12, 0);
@@ -764,6 +791,10 @@ static void fan_screen_init(void)
     lv_label_set_text(s_fan_title, "风扇控制");
     lv_obj_set_style_text_font(s_fan_title, &ui_font_fan_cn_20, 0);
 
+    s_fan_status_wifi = monitor_status_label(s_fan_stage, 174, "\xEE\x9C\x81", lv_color_hex(0x73C9FF));
+    s_fan_status_bt = monitor_status_label(s_fan_stage, 196, "\xEE\x9C\x82", lv_color_hex(0x69D6E7));
+    s_fan_status_bat = monitor_status_label(s_fan_stage, 218, "\xEE\xA1\x96", lv_color_hex(0x8BEFD2));
+
     s_fan_rule = lv_obj_create(s_fan_stage);
     lv_obj_remove_style_all(s_fan_rule);
     lv_obj_set_size(s_fan_rule, 216, 1);
@@ -838,6 +869,9 @@ static void refresh_fan_page(void)
     const lv_color_t border = light ? lv_color_hex(0xB8CCC7) : lv_color_hex(0x17323A);
 
     lv_obj_set_style_text_color(s_fan_title, accent, 0);
+    if (object_ok(s_fan_status_bat)) {
+        lv_obj_set_style_text_color(s_fan_status_bat, light ? lv_color_hex(0x007A5A) : lv_color_hex(0x8BEFD2), 0);
+    }
     lv_obj_set_style_bg_color(s_fan_rule, border, 0);
     lv_obj_set_style_bg_opa(s_fan_rule, LV_OPA_COVER, 0);
     lv_obj_set_style_arc_color(s_fan_arc, border, LV_PART_MAIN);
@@ -915,6 +949,195 @@ static void init_screen_for(ui_screen_id_t id)
     }
 }
 
+static void style_switch_widget(lv_obj_t *sw, bool light)
+{
+    if (!object_ok(sw)) return;
+    const lv_color_t off_bg = light ? lv_color_hex(0xCBD7D4) : lv_color_hex(0x1E333B);
+    const lv_color_t on_bg  = light ? lv_color_hex(0x008A9B) : lv_color_hex(0x22D3EE);
+    lv_obj_set_style_bg_color(sw, off_bg, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(sw, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(sw, light ? lv_color_hex(0xB3C5C0) : lv_color_hex(0x2B4A54),
+                                  LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    /* LVGL 9 中 switch 的 INDICATOR 覆盖整个轨道，必须同时指定 DEFAULT 与 CHECKED */
+    lv_obj_set_style_bg_color(sw, off_bg, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(sw, on_bg, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(sw, lv_color_white(), LV_PART_KNOB | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, LV_PART_KNOB | LV_STATE_DEFAULT);
+}
+
+static void style_slider_widget(lv_obj_t *slider)
+{
+    if (!object_ok(slider)) return;
+    lv_obj_set_width(slider, 200);
+    lv_obj_set_x(slider, 20);
+    lv_obj_set_style_pad_all(slider, 3, LV_PART_KNOB | LV_STATE_DEFAULT);
+}
+
+static void style_info_pill(lv_obj_t *btn, bool light, bool active, const char *text)
+{
+    if (!object_ok(btn)) return;
+    lv_obj_set_width(btn, 168);
+    lv_obj_set_height(btn, 28);
+    lv_obj_set_x(btn, 36);
+    lv_obj_set_style_radius(btn, 14, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(btn, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    if (active) {
+        lv_obj_set_style_bg_color(btn, light ? lv_color_hex(0xDFF4EE) : lv_color_hex(0x0C2A2A),
+                                  LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_border_color(btn, light ? lv_color_hex(0x0A8F73) : lv_color_hex(0x55F2B6),
+                                      LV_PART_MAIN | LV_STATE_DEFAULT);
+    } else {
+        lv_obj_set_style_bg_color(btn, light ? lv_color_hex(0xF3F8F6) : lv_color_hex(0x0A161C),
+                                  LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_border_color(btn, light ? lv_color_hex(0xBDD0CB) : lv_color_hex(0x1D3942),
+                                      LV_PART_MAIN | LV_STATE_DEFAULT);
+    }
+    lv_obj_t *lbl = lv_obj_get_child(btn, 0);
+    if (object_ok(lbl)) {
+        lv_label_set_text(lbl, text);
+        lv_obj_set_style_text_font(lbl, &ui_font_prompt_cn_14, 0);
+        lv_obj_set_style_text_color(lbl,
+            active ? (light ? lv_color_hex(0x066E58) : lv_color_hex(0x8BEFD2))
+                   : (light ? lv_color_hex(0x526D72) : lv_color_hex(0x8CA6AC)), 0);
+        lv_obj_center(lbl);
+    }
+}
+
+static void polish_sleep_row(lv_obj_t *row, lv_obj_t *sw, bool light)
+{
+    if (object_ok(sw)) {
+        lv_obj_add_flag(sw, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!object_ok(row)) return;
+    lv_obj_t *hint = NULL;
+    uint32_t cnt = lv_obj_get_child_count(row);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        lv_obj_t *c = lv_obj_get_child(row, i);
+        if (c != NULL && lv_obj_get_user_data(c) == (void *)(uintptr_t)0x51EEU) {
+            hint = c;
+            break;
+        }
+    }
+    if (!object_ok(hint)) {
+        hint = lv_label_create(row);
+        lv_obj_set_user_data(hint, (void *)(uintptr_t)0x51EEU);
+        lv_obj_set_width(hint, 96);
+        lv_obj_set_height(hint, 20);
+        lv_obj_set_align(hint, LV_ALIGN_RIGHT_MID);
+        lv_obj_set_x(hint, -12);
+        lv_obj_set_y(hint, 0);
+        lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_font(hint, &ui_font_prompt_cn_14, 0);
+        lv_label_set_text(hint, "确认关闭");
+    }
+    lv_obj_set_style_text_color(hint, light ? lv_color_hex(0x00798B) : lv_color_hex(0x69D6E7), 0);
+}
+
+static void polish_screen_widgets(ui_screen_id_t id)
+{
+    const bool light = screen_uses_light(id);
+    switch (id) {
+    case SCR_DETECTION:
+        if (object_ok(aidogui_ui.detection.CapResp)) {
+            lv_label_set_text(aidogui_ui.detection.CapResp, "CO2");
+            lv_obj_set_style_text_font(aidogui_ui.detection.CapResp, &ui_font_prompt_cn_12, 0);
+            lv_obj_set_y(aidogui_ui.detection.CapResp, 206);
+            lv_obj_set_height(aidogui_ui.detection.CapResp, 14);
+        }
+        if (object_ok(aidogui_ui.detection.ValTemp)) lv_obj_set_style_text_font(aidogui_ui.detection.ValTemp, &ui_font_prompt_cn_12, 0);
+        if (object_ok(aidogui_ui.detection.ValHumi)) lv_obj_set_style_text_font(aidogui_ui.detection.ValHumi, &ui_font_prompt_cn_12, 0);
+        if (object_ok(aidogui_ui.detection.ValRs))   lv_obj_set_style_text_font(aidogui_ui.detection.ValRs,   &ui_font_prompt_cn_12, 0);
+        if (object_ok(aidogui_ui.detection.ValResp)) lv_obj_set_style_text_font(aidogui_ui.detection.ValResp, &ui_font_prompt_cn_12, 0);
+        break;
+    case SCR_SENSOR_DARK:
+        if (object_ok(aidogui_ui.sensordark.MetricVal1)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal1, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensordark.MetricVal2)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal2, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensordark.MetricVal3)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal3, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensordark.MetricVal4)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal4, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensordark.RespLabel)) {
+            lv_obj_set_width(aidogui_ui.sensordark.RespLabel, 92);
+            lv_obj_set_style_text_font(aidogui_ui.sensordark.RespLabel, &ui_font_prompt_cn_12, 0);
+            lv_obj_set_style_text_color(aidogui_ui.sensordark.RespLabel, lv_color_hex(0x9BC4CD), 0);
+        }
+        if (object_ok(aidogui_ui.sensordark.RespBar)) {
+            lv_obj_set_x(aidogui_ui.sensordark.RespBar, 110);
+            lv_obj_set_width(aidogui_ui.sensordark.RespBar, 114);
+        }
+        break;
+    case SCR_SENSOR_LIGHT:
+        if (object_ok(aidogui_ui.sensorlight.MetricVal1)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal1, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensorlight.MetricVal2)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal2, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensorlight.MetricVal3)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal3, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensorlight.MetricVal4)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal4, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensorlight.RespLabel)) {
+            lv_obj_set_width(aidogui_ui.sensorlight.RespLabel, 92);
+            lv_obj_set_style_text_font(aidogui_ui.sensorlight.RespLabel, &ui_font_prompt_cn_12, 0);
+            lv_obj_set_style_text_color(aidogui_ui.sensorlight.RespLabel, lv_color_hex(0x3B5E64), 0);
+        }
+        if (object_ok(aidogui_ui.sensorlight.RespBar)) {
+            lv_obj_set_x(aidogui_ui.sensorlight.RespBar, 110);
+            lv_obj_set_width(aidogui_ui.sensorlight.RespBar, 114);
+        }
+        break;
+    case SCR_NETWORK_DARK:
+        style_switch_widget(aidogui_ui.networkdark.WifiSwitch, false);
+        if (object_ok(aidogui_ui.networkdark.Value148)) lv_obj_set_style_text_font(aidogui_ui.networkdark.Value148, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_NETWORK_LIGHT:
+        style_switch_widget(aidogui_ui.networklight.WifiSwitch, true);
+        if (object_ok(aidogui_ui.networklight.Value148)) lv_obj_set_style_text_font(aidogui_ui.networklight.Value148, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_BLE_DARK:
+        style_switch_widget(aidogui_ui.bledark.BleSwitch, false);
+        if (object_ok(aidogui_ui.bledark.Value148)) lv_obj_set_style_text_font(aidogui_ui.bledark.Value148, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_BLE_LIGHT:
+        style_switch_widget(aidogui_ui.blelight.BleSwitch, true);
+        if (object_ok(aidogui_ui.blelight.Value148)) lv_obj_set_style_text_font(aidogui_ui.blelight.Value148, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_AUDIO_DARK:
+        style_switch_widget(aidogui_ui.audiodark.PromptSwitch, false);
+        style_slider_widget(aidogui_ui.audiodark.VolumeSlider);
+        if (object_ok(aidogui_ui.audiodark.VolumeValue)) lv_obj_set_style_text_font(aidogui_ui.audiodark.VolumeValue, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_AUDIO_LIGHT:
+        style_switch_widget(aidogui_ui.audiolight.PromptSwitch, true);
+        style_slider_widget(aidogui_ui.audiolight.VolumeSlider);
+        if (object_ok(aidogui_ui.audiolight.VolumeValue)) lv_obj_set_style_text_font(aidogui_ui.audiolight.VolumeValue, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_DISPLAY_DARK:
+        style_slider_widget(aidogui_ui.displaydark.BacklightSlider);
+        polish_sleep_row(aidogui_ui.displaydark.SleepRow, aidogui_ui.displaydark.SleepSwitch, false);
+        if (object_ok(aidogui_ui.displaydark.BacklightValue)) lv_obj_set_style_text_font(aidogui_ui.displaydark.BacklightValue, &ui_font_prompt_cn_14, 0);
+        if (object_ok(aidogui_ui.displaydark.Value100)) lv_obj_set_style_text_font(aidogui_ui.displaydark.Value100, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_DISPLAY_LIGHT:
+        style_slider_widget(aidogui_ui.displaylight.BacklightSlider);
+        polish_sleep_row(aidogui_ui.displaylight.SleepRow, aidogui_ui.displaylight.SleepSwitch, true);
+        if (object_ok(aidogui_ui.displaylight.BacklightValue)) lv_obj_set_style_text_font(aidogui_ui.displaylight.BacklightValue, &ui_font_prompt_cn_14, 0);
+        if (object_ok(aidogui_ui.displaylight.Value100)) lv_obj_set_style_text_font(aidogui_ui.displaylight.Value100, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_SYSTEM_DARK:
+        if (object_ok(aidogui_ui.systemdark.Value52))  lv_obj_set_style_text_font(aidogui_ui.systemdark.Value52,  &ui_font_prompt_cn_14, 0);
+        if (object_ok(aidogui_ui.systemdark.Value100)) lv_obj_set_style_text_font(aidogui_ui.systemdark.Value100, &ui_font_prompt_cn_14, 0);
+        if (object_ok(aidogui_ui.systemdark.Value148)) lv_obj_set_style_text_font(aidogui_ui.systemdark.Value148, &ui_font_prompt_cn_14, 0);
+        break;
+    case SCR_SYSTEM_LIGHT:
+        if (object_ok(aidogui_ui.systemlight.Value52))  lv_obj_set_style_text_font(aidogui_ui.systemlight.Value52,  &ui_font_prompt_cn_14, 0);
+        if (object_ok(aidogui_ui.systemlight.Value100)) lv_obj_set_style_text_font(aidogui_ui.systemlight.Value100, &ui_font_prompt_cn_14, 0);
+        if (object_ok(aidogui_ui.systemlight.Value148)) lv_obj_set_style_text_font(aidogui_ui.systemlight.Value148, &ui_font_prompt_cn_14, 0);
+        break;
+    default:
+        (void)light;
+        break;
+    }
+}
+
 static void prepare_screen_for_display(ui_screen_id_t id)
 {
     lv_obj_t *root = screen_root_for(id);
@@ -940,6 +1163,7 @@ static void prepare_screen_for_display(ui_screen_id_t id)
         menu_history_ensure(id);
         menu_fan_ensure(id);
     }
+    polish_screen_widgets(id);
     lv_obj_set_size(stage, UI_WIDTH, UI_HEIGHT);
     lv_obj_set_pos(stage, 0, 0);
     lv_obj_update_layout(root);
@@ -947,6 +1171,9 @@ static void prepare_screen_for_display(ui_screen_id_t id)
 
 static lv_color_t focus_accent(void)
 {
+    if (s_edit_mode != EDIT_NONE) {
+        return screen_uses_light(s_screen_id) ? lv_color_hex(0xD97706) : lv_color_hex(0xF59E0B);
+    }
     return screen_uses_light(s_screen_id) ? lv_color_hex(0x00798B) : lv_color_hex(0x22D3EE);
 }
 
@@ -1106,6 +1333,10 @@ static void status_icons_for(ui_screen_id_t id, lv_obj_t **wifi, lv_obj_t **ble)
         *wifi = s_monitor_status_wifi;
         *ble = s_monitor_status_bt;
         break;
+    case SCR_FAN:
+        *wifi = s_fan_status_wifi;
+        *ble = s_fan_status_bt;
+        break;
     default:
         break;
     }
@@ -1213,14 +1444,17 @@ static void show_toast(const char *text)
     bool light = screen_uses_light(s_screen_id);
     s_toast = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_toast);
-    lv_obj_set_size(s_toast, 232, 30);
+    lv_obj_set_size(s_toast, 212, 30);
     lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -10);
     lv_obj_remove_flag(s_toast, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(s_toast, light ? lv_color_white() : lv_color_hex(0x081217), 0);
-    lv_obj_set_style_bg_opa(s_toast, 240, 0);
-    lv_obj_set_style_radius(s_toast, 4, 0);
+    lv_obj_set_style_bg_color(s_toast, light ? lv_color_white() : lv_color_hex(0x0B1A22), 0);
+    lv_obj_set_style_bg_opa(s_toast, 245, 0);
+    lv_obj_set_style_radius(s_toast, 10, 0);
     lv_obj_set_style_border_width(s_toast, 1, 0);
     lv_obj_set_style_border_color(s_toast, focus_accent(), 0);
+    lv_obj_set_style_shadow_width(s_toast, 10, 0);
+    lv_obj_set_style_shadow_color(s_toast, lv_color_black(), 0);
+    lv_obj_set_style_shadow_opa(s_toast, light ? 40 : 90, 0);
 
     lv_obj_t *label = lv_label_create(s_toast);
     lv_label_set_text(label, text);
@@ -1273,6 +1507,7 @@ static void finish_edit_mode(bool commit)
         saved = true;
     }
     s_edit_mode = EDIT_NONE;
+    focus_ring_apply_theme();
     if (need_refresh) refresh_values_for(s_screen_id);
     if (saved) audio_prompt_play(AUDIO_PROMPT_SETTINGS_SAVED);
 }
@@ -1297,6 +1532,7 @@ static void update_confirm_visual(void)
         bool selected = (s_confirm_choice == i);
         lv_obj_set_style_bg_color(s_confirm_buttons[i],
                                   selected ? focus_accent() : (light ? lv_color_white() : lv_color_hex(0x0A1A20)), 0);
+        lv_obj_set_style_bg_opa(s_confirm_buttons[i], LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(s_confirm_buttons[i], selected ? 0 : 1, 0);
         lv_obj_set_style_border_color(s_confirm_buttons[i],
                                       light ? lv_color_hex(0xC3D4D0) : lv_color_hex(0x17323A), 0);
@@ -1356,7 +1592,7 @@ static void open_confirm(confirm_mode_t mode)
     lv_obj_set_style_shadow_opa(panel, 80, 0);
 
     lv_obj_t *title = lv_label_create(panel);
-    lv_label_set_text(title, mode == CONFIRM_REBOOT ? "重启设备" : "恢复默认？");
+    lv_label_set_text(title, mode == CONFIRM_REBOOT ? "重启设备" : "恢复默认?");
     lv_obj_set_style_text_font(title, &ui_font_prompt_cn_20, 0);
     lv_obj_set_style_text_color(title, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 10);
@@ -1401,20 +1637,22 @@ static void history_overlay_update(void)
     if (!history_get(s_history_index, &rec)) return;
 
     char counter[64];
-    char temp[24], humi[24], press[24], rs[24];
+    char temp[24], humi[24], press[24], rs[24], co2[24];
     snprintf(counter, sizeof(counter), "记录  %d / %d", s_history_index + 1, count);
-    if (rec.valid && isfinite(rec.temp_c)) snprintf(temp, sizeof(temp), "温度  %.1f°C", rec.temp_c);
-    else snprintf(temp, sizeof(temp), "温度  --");
-    if (rec.valid && isfinite(rec.humi_pct)) snprintf(humi, sizeof(humi), "湿度  %.0f%%", rec.humi_pct);
-    else snprintf(humi, sizeof(humi), "湿度  --");
-    if (rec.valid && isfinite(rec.pressure_hpa)) snprintf(press, sizeof(press), "气压  %.0f hPa", rec.pressure_hpa);
-    else snprintf(press, sizeof(press), "气压  --");
-    if (rec.gas_valid && isfinite(rec.rs_kohm)) snprintf(rs, sizeof(rs), "气阻  %.1f kΩ", rec.rs_kohm);
-    else snprintf(rs, sizeof(rs), "气阻  --");
+    if (rec.valid && isfinite(rec.temp_c)) snprintf(temp, sizeof(temp), "温度 %.1f°C", rec.temp_c);
+    else snprintf(temp, sizeof(temp), "温度 --");
+    if (rec.valid && isfinite(rec.humi_pct)) snprintf(humi, sizeof(humi), "湿度 %.0f%%", rec.humi_pct);
+    else snprintf(humi, sizeof(humi), "湿度 --");
+    if (rec.valid && isfinite(rec.pressure_hpa)) snprintf(press, sizeof(press), "气压 %.0f hPa", rec.pressure_hpa);
+    else snprintf(press, sizeof(press), "气压 --");
+    if (rec.gas_valid && isfinite(rec.rs_kohm)) snprintf(rs, sizeof(rs), "气阻 %.1f kΩ", rec.rs_kohm);
+    else snprintf(rs, sizeof(rs), "气阻 --");
+    if (rec.co2_valid) snprintf(co2, sizeof(co2), "CO2 %u ppm", (unsigned)rec.co2_ppm);
+    else snprintf(co2, sizeof(co2), "CO2 --");
 
     char detail[256];
-    snprintf(detail, sizeof(detail), "序号  #%lu\n%s\n%s\n%s\n%s\n结果  待检测",
-             (unsigned long)rec.sequence, temp, humi, press, rs);
+    snprintf(detail, sizeof(detail), "序号 #%lu\n%s  %s\n%s\n%s\n%s\n结果 待检测",
+             (unsigned long)rec.sequence, temp, humi, press, rs, co2);
     set_label_text(s_history_counter, counter);
     set_label_text(s_history_detail, detail);
 }
@@ -1435,47 +1673,55 @@ static void open_history_overlay(void)
     focus_ring_hide();
     s_history_index = 0;
 
+    const bool light = screen_uses_light(s_screen_id);
+    const lv_color_t bg = light ? lv_color_hex(0xEAF1EF) : lv_color_hex(0x05080C);
+    const lv_color_t card = light ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x081217);
+    const lv_color_t border = light ? lv_color_hex(0xB8CCC7) : lv_color_hex(0x17323A);
+    const lv_color_t ink = light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB);
+    const lv_color_t muted = light ? lv_color_hex(0x587277) : lv_color_hex(0x91AAB0);
+    const lv_color_t accent = light ? lv_color_hex(0x00798B) : lv_color_hex(0x55F2B6);
+
     s_history_overlay = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_history_overlay);
     lv_obj_set_size(s_history_overlay, UI_WIDTH, UI_HEIGHT);
     lv_obj_set_pos(s_history_overlay, 0, 0);
     lv_obj_remove_flag(s_history_overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(s_history_overlay, lv_color_hex(0x05080C), 0);
+    lv_obj_set_style_bg_color(s_history_overlay, bg, 0);
     lv_obj_set_style_bg_opa(s_history_overlay, LV_OPA_COVER, 0);
 
     lv_obj_t *title = lv_label_create(s_history_overlay);
     lv_label_set_text(title, "历史检测记录");
     lv_obj_set_style_text_font(title, &ui_font_prompt_cn_20, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xD7E8EB), 0);
+    lv_obj_set_style_text_color(title, ink, 0);
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, 16, 8);
 
     lv_obj_t *panel = lv_obj_create(s_history_overlay);
     lv_obj_remove_style_all(panel);
-    lv_obj_set_size(panel, 208, 158);
-    lv_obj_align(panel, LV_ALIGN_TOP_MID, 0, 42);
+    lv_obj_set_size(panel, 208, 164);
+    lv_obj_align(panel, LV_ALIGN_TOP_MID, 0, 40);
     lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(panel, lv_color_hex(0x081217), 0);
+    lv_obj_set_style_bg_color(panel, card, 0);
     lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(panel, 8, 0);
+    lv_obj_set_style_radius(panel, 10, 0);
     lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_border_color(panel, lv_color_hex(0x17323A), 0);
+    lv_obj_set_style_border_color(panel, border, 0);
 
     s_history_counter = lv_label_create(panel);
     lv_obj_set_style_text_font(s_history_counter, &ui_font_prompt_cn_16, 0);
-    lv_obj_set_style_text_color(s_history_counter, lv_color_hex(0x55F2B6), 0);
+    lv_obj_set_style_text_color(s_history_counter, accent, 0);
     lv_obj_align(s_history_counter, LV_ALIGN_TOP_LEFT, 12, 8);
 
     s_history_detail = lv_label_create(panel);
     lv_obj_set_width(s_history_detail, 184);
-    lv_obj_set_style_text_font(s_history_detail, &ui_font_prompt_cn_16, 0);
-    lv_obj_set_style_text_color(s_history_detail, lv_color_hex(0xD7E8EB), 0);
-    lv_obj_set_style_text_line_space(s_history_detail, 3, 0);
-    lv_obj_align(s_history_detail, LV_ALIGN_TOP_LEFT, 12, 36);
+    lv_obj_set_style_text_font(s_history_detail, &ui_font_prompt_cn_14, 0);
+    lv_obj_set_style_text_color(s_history_detail, ink, 0);
+    lv_obj_set_style_text_line_space(s_history_detail, 4, 0);
+    lv_obj_align(s_history_detail, LV_ALIGN_TOP_LEFT, 12, 34);
 
     lv_obj_t *hint = lv_label_create(s_history_overlay);
     lv_label_set_text(hint, "左右翻记录  返回关闭");
     lv_obj_set_style_text_font(hint, &ui_font_prompt_cn_14, 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(0x91AAB0), 0);
+    lv_obj_set_style_text_color(hint, muted, 0);
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -8);
 
     history_overlay_update();
@@ -1651,15 +1897,18 @@ static void refresh_network(ui_screen_id_t id)
     bool enabled = net_wifi_enabled();
     bool connected = net_wifi_connected();
     bool light = id == SCR_NETWORK_LIGHT;
-    const char *status = !enabled ? "已关闭" : (connected ? "已连接" : "连接中");
-    char network_name[40];
+    const char *status = net_wifi_status_text();
+    const char *ssid = net_wifi_ssid();
+    const bool has_ssid = (ssid != NULL && ssid[0] != '\0');
+    char network_name[44];
     if (connected) {
-        snprintf(network_name, sizeof(network_name), "%s %u%%", net_wifi_ssid(), (unsigned)net_wifi_signal());
+        snprintf(network_name, sizeof(network_name), "%.14s %u%%", has_ssid ? ssid : "Wi-Fi", (unsigned)net_wifi_signal());
     } else if (enabled) {
-        snprintf(network_name, sizeof(network_name), "Wi-Fi 连接中");
+        snprintf(network_name, sizeof(network_name), "%s", has_ssid ? "Wi-Fi 连接中" : "Wi-Fi 未配网");
     } else {
-        snprintf(network_name, sizeof(network_name), "Wi-Fi 关闭");
+        snprintf(network_name, sizeof(network_name), "Wi-Fi 已关闭");
     }
+    const char *pill_text = !enabled ? "Wi-Fi 已关闭" : (connected ? "网络已连接" : "蓝牙/串口配网");
     lv_color_t status_color = connected ? (light ? lv_color_hex(0x08745D) : lv_color_hex(0x8BEFD2))
                                         : (enabled ? (light ? lv_color_hex(0x8A5A00) : lv_color_hex(0xFBBF24))
                                                    : (light ? lv_color_hex(0x5A7276) : lv_color_hex(0x91AAB0)));
@@ -1668,6 +1917,7 @@ static void refresh_network(ui_screen_id_t id)
         set_label_text(aidogui_ui.networkdark.Value148, net_ip());
         set_label_text(aidogui_ui.networkdark.WifiLabel, network_name);
         set_switch_checked(aidogui_ui.networkdark.WifiSwitch, enabled);
+        style_info_pill(aidogui_ui.networkdark.ProvisionButton, false, connected, pill_text);
         if (object_ok(aidogui_ui.networkdark.WifiLabel)) {
             lv_obj_set_style_text_font(aidogui_ui.networkdark.WifiLabel, &ui_font_prompt_cn_14, 0);
         }
@@ -1680,6 +1930,7 @@ static void refresh_network(ui_screen_id_t id)
         set_label_text(aidogui_ui.networklight.Value148, net_ip());
         set_label_text(aidogui_ui.networklight.WifiLabel, network_name);
         set_switch_checked(aidogui_ui.networklight.WifiSwitch, enabled);
+        style_info_pill(aidogui_ui.networklight.ProvisionButton, true, connected, pill_text);
         if (object_ok(aidogui_ui.networklight.WifiLabel)) {
             lv_obj_set_style_text_font(aidogui_ui.networklight.WifiLabel, &ui_font_prompt_cn_14, 0);
         }
@@ -1693,14 +1944,18 @@ static void refresh_network(ui_screen_id_t id)
 static void refresh_ble(ui_screen_id_t id)
 {
     bool enabled = net_ble_enabled();
+    bool connected = net_ble_connected();
     bool light = id == SCR_BLE_LIGHT;
-    const char *status = enabled ? "广播中" : "已关闭";
-    lv_color_t color = enabled ? (light ? lv_color_hex(0x08745D) : lv_color_hex(0x8BEFD2))
-                               : (light ? lv_color_hex(0x5A7276) : lv_color_hex(0x91AAB0));
+    const char *status = net_ble_status_text();
+    const char *pill_text = !enabled ? "蓝牙已关闭" : (connected ? "蓝牙已连接" : "等待连接");
+    lv_color_t color = connected ? (light ? lv_color_hex(0x007A5A) : lv_color_hex(0x55F2B6))
+                                 : (enabled ? (light ? lv_color_hex(0x00798B) : lv_color_hex(0x69D6E7))
+                                            : (light ? lv_color_hex(0x5A7276) : lv_color_hex(0x91AAB0)));
     if (id == SCR_BLE_DARK) {
         set_label_text(aidogui_ui.bledark.Value100, status);
         set_label_text(aidogui_ui.bledark.Value148, net_ble_name());
         set_switch_checked(aidogui_ui.bledark.BleSwitch, enabled);
+        style_info_pill(aidogui_ui.bledark.PairButton, false, connected, pill_text);
         if (object_ok(aidogui_ui.bledark.Value100)) {
             lv_obj_set_style_text_color(aidogui_ui.bledark.Value100, color, 0);
             lv_obj_set_style_text_font(aidogui_ui.bledark.Value100, &ui_font_prompt_cn_16, 0);
@@ -1709,6 +1964,7 @@ static void refresh_ble(ui_screen_id_t id)
         set_label_text(aidogui_ui.blelight.Value100, status);
         set_label_text(aidogui_ui.blelight.Value148, net_ble_name());
         set_switch_checked(aidogui_ui.blelight.BleSwitch, enabled);
+        style_info_pill(aidogui_ui.blelight.PairButton, true, connected, pill_text);
         if (object_ok(aidogui_ui.blelight.Value100)) {
             lv_obj_set_style_text_color(aidogui_ui.blelight.Value100, color, 0);
             lv_obj_set_style_text_font(aidogui_ui.blelight.Value100, &ui_font_prompt_cn_16, 0);
@@ -1733,9 +1989,9 @@ static void refresh_audio(ui_screen_id_t id)
 
 static void refresh_display(ui_screen_id_t id)
 {
-    char buf[12], dir[8];
+    char buf[12], dir[12];
     snprintf(buf, sizeof(buf), "%u%%", settings_get()->brightness);
-    snprintf(dir, sizeof(dir), "%u", (unsigned)(settings_get()->rotation & 3) * 90U);
+    snprintf(dir, sizeof(dir), "%u°", (unsigned)(settings_get()->rotation & 3) * 90U);
     if (id == SCR_DISPLAY_DARK) {
         set_label_text(aidogui_ui.displaydark.BacklightValue, buf);
         set_slider_value(aidogui_ui.displaydark.BacklightSlider, settings_get()->brightness);
@@ -1812,10 +2068,15 @@ static void refresh_monitor(void)
             set_label_text(s_monitor_axis_top, axis_text);
         }
     }
-    if (object_ok(s_monitor_chart) &&
+    if (object_ok(s_monitor_chart) && rs_valid &&
         (!s_monitor_has_sample || d.sample_count != s_monitor_last_sample_count)) {
         if (rs_value > s_monitor_axis_max) rs_value = s_monitor_axis_max;
-        lv_chart_set_next_value(s_monitor_chart, s_monitor_rs_series, rs_value);
+        if (!s_monitor_has_sample) {
+            /* 首帧用真实阻值初始化基线，避免左侧 0 值悬崖。 */
+            lv_chart_set_all_values(s_monitor_chart, s_monitor_rs_series, rs_value);
+        } else {
+            lv_chart_set_next_value(s_monitor_chart, s_monitor_rs_series, rs_value);
+        }
         s_monitor_last_sample_count = d.sample_count;
         s_monitor_has_sample = true;
     }
@@ -1826,19 +2087,18 @@ static void refresh_monitor(void)
     } else {
         snprintf(line1, sizeof(line1), "温度 --    湿度 --");
     }
-    if (d.valid && isfinite(d.press) && d.gas_valid && isfinite(d.rs)) {
+    if (d.valid && isfinite(d.press) && rs_valid) {
         snprintf(line2, sizeof(line2), "气压 %.0f hPa    气阻 %.1f kΩ", d.press, d.rs);
     } else if (d.valid && isfinite(d.press)) {
         snprintf(line2, sizeof(line2), "气压 %.0f hPa    气阻 --", d.press);
     } else {
         snprintf(line2, sizeof(line2), "气压 --    气阻 --");
     }
+    const char *state_str = rs_valid ? "正常" : (d.present ? "采集中" : "未找到");
     if (aux.scd41.present && aux.scd41.valid) {
-        if (isfinite(d.tvoc)) snprintf(line3, sizeof(line3), "CO2 %u ppm    TVOC %.0f", (unsigned)aux.scd41.co2_ppm, d.tvoc);
-        else snprintf(line3, sizeof(line3), "CO2 %u ppm    TVOC --", (unsigned)aux.scd41.co2_ppm);
+        snprintf(line3, sizeof(line3), "CO2 %u ppm    状态 %s", (unsigned)aux.scd41.co2_ppm, state_str);
     } else {
-        if (isfinite(d.tvoc)) snprintf(line3, sizeof(line3), "CO2 -- ppm    TVOC %.0f", d.tvoc);
-        else snprintf(line3, sizeof(line3), "CO2 -- ppm    TVOC --");
+        snprintf(line3, sizeof(line3), "CO2 -- ppm    状态 %s", state_str);
     }
     set_label_text(s_monitor_values1, line1);
     set_label_text(s_monitor_values2, line2);
@@ -1849,8 +2109,10 @@ static void refresh_sensor(ui_screen_id_t id)
 {
     sensor_data_t d;
     sensor_get(&d);
+    aux_gas_data_t aux;
+    aux_gas_get(&aux);
 
-    char temp[12], humi[8], press[12], rs[12];
+    char temp[12], humi[8], press[12], rs[12], co2_lbl[24];
     if (d.valid && isfinite(d.temp)) {
         snprintf(temp, sizeof(temp), "%.1f°C", d.temp);
     } else {
@@ -1866,18 +2128,26 @@ static void refresh_sensor(ui_screen_id_t id)
     } else {
         snprintf(press, sizeof(press), "--");
     }
-    if (d.gas_valid && isfinite(d.rs)) {
+    if (d.gas_valid && d.heat_stable && isfinite(d.rs)) {
         snprintf(rs, sizeof(rs), "%.1fk", d.rs);
     } else {
         snprintf(rs, sizeof(rs), "--");
     }
 
-    /* BME690 本身不输出 TVOC；未接 BSEC 时响应条保持 0。 */
-    int resp = 0;
-    if (isfinite(d.tvoc)) {
-        resp = (int)(d.tvoc / 3.0f);
-        if (resp < 0) resp = 0;
-        if (resp > 100) resp = 100;
+    int co2_pct = 0;
+    const bool light = (id == SCR_SENSOR_LIGHT);
+    lv_color_t bar_col = light ? lv_color_hex(0x008A9B) : lv_color_hex(0x22D3EE);
+    if (aux.scd41.present && aux.scd41.valid) {
+        snprintf(co2_lbl, sizeof(co2_lbl), "CO2 %u", (unsigned)aux.scd41.co2_ppm);
+        int ppm = (int)aux.scd41.co2_ppm;
+        co2_pct = (ppm - 400) * 100 / 2100;
+        if (co2_pct < 5) co2_pct = 5;
+        if (co2_pct > 100) co2_pct = 100;
+        if (ppm >= 1800) bar_col = light ? lv_color_hex(0xDC2626) : lv_color_hex(0xF87171);
+        else if (ppm >= 1000) bar_col = light ? lv_color_hex(0xD97706) : lv_color_hex(0xFBBF24);
+        else bar_col = light ? lv_color_hex(0x059669) : lv_color_hex(0x55F2B6);
+    } else {
+        snprintf(co2_lbl, sizeof(co2_lbl), "CO2 --");
     }
 
     if (id == SCR_SENSOR_DARK) {
@@ -1885,16 +2155,20 @@ static void refresh_sensor(ui_screen_id_t id)
         set_label_text(aidogui_ui.sensordark.MetricVal2, humi);
         set_label_text(aidogui_ui.sensordark.MetricVal3, press);
         set_label_text(aidogui_ui.sensordark.MetricVal4, rs);
+        set_label_text(aidogui_ui.sensordark.RespLabel, co2_lbl);
         if (object_ok(aidogui_ui.sensordark.RespBar)) {
-            lv_bar_set_value(aidogui_ui.sensordark.RespBar, resp, LV_ANIM_ON);
+            lv_obj_set_style_bg_color(aidogui_ui.sensordark.RespBar, bar_col, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+            lv_bar_set_value(aidogui_ui.sensordark.RespBar, co2_pct, LV_ANIM_ON);
         }
     } else if (id == SCR_SENSOR_LIGHT) {
         set_label_text(aidogui_ui.sensorlight.MetricVal1, temp);
         set_label_text(aidogui_ui.sensorlight.MetricVal2, humi);
         set_label_text(aidogui_ui.sensorlight.MetricVal3, press);
         set_label_text(aidogui_ui.sensorlight.MetricVal4, rs);
+        set_label_text(aidogui_ui.sensorlight.RespLabel, co2_lbl);
         if (object_ok(aidogui_ui.sensorlight.RespBar)) {
-            lv_bar_set_value(aidogui_ui.sensorlight.RespBar, resp, LV_ANIM_ON);
+            lv_obj_set_style_bg_color(aidogui_ui.sensorlight.RespBar, bar_col, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+            lv_bar_set_value(aidogui_ui.sensorlight.RespBar, co2_pct, LV_ANIM_ON);
         }
     }
 }
@@ -1903,8 +2177,10 @@ static void refresh_detection(void)
 {
     sensor_data_t d;
     sensor_get(&d);
+    aux_gas_data_t aux;
+    aux_gas_get(&aux);
 
-    char temp[12], humi[8], rs[12], resp[10];
+    char temp[12], humi[8], rs[12], co2[12];
     if (d.valid && isfinite(d.temp)) {
         snprintf(temp, sizeof(temp), "%.1f°C", d.temp);
     } else {
@@ -1915,21 +2191,21 @@ static void refresh_detection(void)
     } else {
         snprintf(humi, sizeof(humi), "--");
     }
-    if (d.gas_valid && isfinite(d.rs)) {
+    if (d.gas_valid && d.heat_stable && isfinite(d.rs)) {
         snprintf(rs, sizeof(rs), "%.1fk", d.rs);
     } else {
         snprintf(rs, sizeof(rs), "--");
     }
-    if (isfinite(d.tvoc)) {
-        snprintf(resp, sizeof(resp), "%.2f", d.tvoc / 300.0f);
+    if (aux.scd41.present && aux.scd41.valid) {
+        snprintf(co2, sizeof(co2), "%u", (unsigned)aux.scd41.co2_ppm);
     } else {
-        snprintf(resp, sizeof(resp), "--");
+        snprintf(co2, sizeof(co2), "--");
     }
 
     set_label_text(aidogui_ui.detection.ValTemp, temp);
     set_label_text(aidogui_ui.detection.ValHumi, humi);
     set_label_text(aidogui_ui.detection.ValRs, rs);
-    set_label_text(aidogui_ui.detection.ValResp, resp);
+    set_label_text(aidogui_ui.detection.ValResp, co2);
 }
 
 static void refresh_values_for(ui_screen_id_t id)
@@ -2167,7 +2443,8 @@ static void handle_audio_key(button_id_t key, bool repeat)
         if (s_focus_index == 0) {
             s_edit_audio_backup = audio_volume();
             s_edit_mode = EDIT_VOLUME;
-            show_toast("方向键调节  确认保存  返回取消");
+            focus_ring_apply_theme();
+            show_toast("左右调节  确认保存  返回取消");
         } else if (s_focus_index == 1) {
             bool enable = !audio_prompt_enabled();
             if (!enable) audio_prompt_play(AUDIO_PROMPT_FEATURE_OFF);
@@ -2213,6 +2490,7 @@ static void handle_fan_key(button_id_t key, bool repeat)
             s_edit_fan_speed_backup = cfg->fan_speed;
             s_fan_speed_dirty = false;
             s_edit_mode = EDIT_FAN_SPEED;
+            focus_ring_apply_theme();
             bsp_fan_set(cfg->fan_speed);
             refresh_fan_page();
             show_toast("调节转速");
@@ -2241,6 +2519,11 @@ static void handle_display_key(button_id_t key, bool repeat)
         if (s_focus_index == 0) {
             bool light = screen_uses_light(s_screen_id);
             s_light_theme = !light;
+            settings_get()->light_theme = s_light_theme;
+            settings_save();
+            int menu_focus = s_focus_memory[light ? SCR_MENU_LIGHT : SCR_MENU_DARK];
+            if (menu_focus < 0) menu_focus = 4;
+            s_focus_memory[s_light_theme ? SCR_MENU_LIGHT : SCR_MENU_DARK] = menu_focus;
             s_focus_memory[light ? SCR_DISPLAY_DARK : SCR_DISPLAY_LIGHT] = 0;
             navigate_to(light ? SCR_DISPLAY_DARK : SCR_DISPLAY_LIGHT,
                         LV_SCREEN_LOAD_ANIM_FADE_IN);
@@ -2249,7 +2532,8 @@ static void handle_display_key(button_id_t key, bool repeat)
         } else if (s_focus_index == 2) {
             s_edit_brightness_backup = settings_get()->brightness;
             s_edit_mode = EDIT_BRIGHTNESS;
-            show_toast("方向键调节  确认保存  返回取消");
+            focus_ring_apply_theme();
+            show_toast("左右调节  确认保存  返回取消");
         } else if (s_focus_index == 3) {
             app_ui_screen_off();
         }
@@ -2459,7 +2743,7 @@ esp_err_t app_ui_init(void)
     s_focus_index = 0;
     s_focus_target = NULL;
     s_edit_mode = EDIT_NONE;
-    s_light_theme = false;
+    s_light_theme = settings_get()->light_theme;
     s_input_lock_until = 0;
     s_screen_off = false;
 

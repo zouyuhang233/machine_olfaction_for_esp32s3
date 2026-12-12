@@ -62,7 +62,7 @@ static const uint8_t s_audio_msgno[AUDIO_PROMPT_COUNT] = {1, 2, 3, 4, 5, 6, 7, 8
 
 static void audio_init(void);
 
-#define HISTORY_MAGIC 0x48495354U
+#define HISTORY_MAGIC 0x48495355U
 #define HISTORY_NVS_NAMESPACE "olf_history"
 #define HISTORY_NVS_KEY "records"
 
@@ -114,6 +114,9 @@ bool history_capture_current(void)
     sensor_get(&d);
     if (s_history_lock == NULL) return false;
 
+    aux_gas_data_t aux;
+    aux_gas_get(&aux);
+
     if (xSemaphoreTake(s_history_lock, pdMS_TO_TICKS(200)) != pdTRUE) return false;
     history_record_t *rec = &s_history.records[s_history.head];
     memset(rec, 0, sizeof(*rec));
@@ -123,8 +126,10 @@ bool history_capture_current(void)
     rec->humi_pct = d.humi;
     rec->pressure_hpa = d.press;
     rec->rs_kohm = d.rs;
+    rec->co2_ppm = (aux.scd41.present && aux.scd41.valid) ? aux.scd41.co2_ppm : 0;
     rec->valid = d.valid;
     rec->gas_valid = d.gas_valid;
+    rec->co2_valid = (aux.scd41.present && aux.scd41.valid);
     s_history.head = (uint16_t)((s_history.head + 1U) % HISTORY_MAX_RECORDS);
     if (s_history.count < HISTORY_MAX_RECORDS) s_history.count++;
     history_save();
@@ -133,8 +138,6 @@ bool history_capture_current(void)
     ESP_LOGI(TAG, "历史记录新增: #%lu，共 %u 条",
              (unsigned long)sequence, (unsigned)count);
 
-    aux_gas_data_t aux;
-    aux_gas_get(&aux);
     cloud_relay_notify_local_session(d.temp, d.humi, d.press, d.rs,
                                      aux.scd41.present && aux.scd41.valid,
                                      aux.scd41.co2_ppm, d.heat_stable);
@@ -609,16 +612,16 @@ const char *net_wifi_status_text(void)
         return "已关闭";
     }
     if (wifi_station_is_connected()) {
-        return cloud_relay_is_connected() ? "已连云端" : "已连接";
+        return "已连接";
     }
     const char *ssid = wifi_station_ssid();
-    return (ssid != NULL && ssid[0] != '\0') ? "连接中" : "未配置";
+    return (ssid != NULL && ssid[0] != '\0') ? "连接中" : "未配网";
 }
 
 const char *net_wifi_ssid(void)
 {
     const char *ssid = wifi_station_ssid();
-    return (ssid != NULL && ssid[0] != '\0') ? ssid : "未配置";
+    return (ssid != NULL && ssid[0] != '\0') ? ssid : "";
 }
 
 const char *net_ip(void)

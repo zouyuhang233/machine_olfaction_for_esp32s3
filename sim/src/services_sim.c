@@ -53,6 +53,8 @@ bool history_capture_current(void)
 {
     sensor_data_t d;
     sensor_get(&d);
+    aux_gas_data_t aux;
+    aux_gas_get(&aux);
 
     history_record_t rec;
     memset(&rec, 0, sizeof(rec));
@@ -61,8 +63,10 @@ bool history_capture_current(void)
     rec.humi_pct = d.humi;
     rec.pressure_hpa = d.press;
     rec.rs_kohm = d.rs;
+    rec.co2_ppm = (aux.scd41.present && aux.scd41.valid) ? aux.scd41.co2_ppm : 0;
     rec.valid = d.valid;
     rec.gas_valid = d.gas_valid;
+    rec.co2_valid = (aux.scd41.present && aux.scd41.valid);
 
     if (s_history_count < HISTORY_MAX_RECORDS) {
         s_history[s_history_count++] = rec;

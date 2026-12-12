@@ -21,6 +21,7 @@ static void set_defaults(void)
     s_settings.voice_prompt = true;
     s_settings.brightness = 100;
     s_settings.rotation = 0;
+    s_settings.light_theme = false;
     s_settings.fan_auto = true;
     s_settings.fan_speed = 50;
     s_settings.modbus_addr = 1;
@@ -60,6 +61,7 @@ esp_err_t settings_store_init(void)
     if (nvs_get_u8(s_nvs, "prompt", &u8) == ESP_OK) s_settings.voice_prompt = u8;
     if (nvs_get_u8(s_nvs, "bright", &u8) == ESP_OK) s_settings.brightness = u8;
     if (nvs_get_u8(s_nvs, "rotation", &u8) == ESP_OK) s_settings.rotation = u8 & 3;
+    if (nvs_get_u8(s_nvs, "light_th", &u8) == ESP_OK) s_settings.light_theme = (u8 != 0);
     if (nvs_get_u8(s_nvs, "fan_auto", &u8) == ESP_OK) s_settings.fan_auto = u8;
     if (nvs_get_u8(s_nvs, "fan_speed", &u8) == ESP_OK) s_settings.fan_speed = u8;
     if (nvs_get_u8(s_nvs, "mb_addr", &u8) == ESP_OK) s_settings.modbus_addr = u8;
@@ -101,6 +103,7 @@ esp_err_t settings_save(void)
     err |= nvs_set_u8(s_nvs, "prompt", s_settings.voice_prompt);
     err |= nvs_set_u8(s_nvs, "bright", s_settings.brightness);
     err |= nvs_set_u8(s_nvs, "rotation", s_settings.rotation);
+    err |= nvs_set_u8(s_nvs, "light_th", s_settings.light_theme ? 1 : 0);
     err |= nvs_set_u8(s_nvs, "fan_auto", s_settings.fan_auto);
     err |= nvs_set_u8(s_nvs, "fan_speed", s_settings.fan_speed);
     err |= nvs_set_u8(s_nvs, "disp_ver", 4);
