@@ -59,6 +59,8 @@ set(SIM_QUOTE_DIRS
     "${FW_ROOT}/components/font/include"
     "${FW_ROOT}/components/buttons/include"
     "${FW_ROOT}/components/app_services/include"
+    "${FW_ROOT}/components/mq137/include"
+    "${FW_ROOT}/components/scd41/include"
 )
 foreach(dir IN LISTS SIM_QUOTE_DIRS)
     target_compile_options(olfaction_sim PRIVATE "-iquote${dir}")

@@ -116,6 +116,7 @@ void sensor_get(sensor_data_t *out)
     out->present = true;
     out->valid = true;
     out->gas_valid = true;
+    out->heat_stable = true;
     out->chip_id = 0x61;
     out->variant_id = 0x02;
     out->sample_count = s_sample_count;
@@ -125,6 +126,38 @@ void sensor_get(sensor_data_t *out)
 const char *sensor_status_text(void)
 {
     return "BME690 正常（仿真数据）";
+}
+
+void aux_gas_get(aux_gas_data_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    const float t = (float)(esp_timer_get_time() / 1000000.0);
+    out->scd41.present = true;
+    out->scd41.running = true;
+    out->scd41.valid = true;
+    out->scd41.co2_ppm = (uint16_t)(520.0f + 45.0f * sinf(t / 19.0f));
+    out->scd41.temperature_c = 25.4f;
+    out->scd41.humidity_pct = 51.8f;
+    out->scd41.last_error = ESP_OK;
+    out->mq137.rs_kohm = NAN;
+    out->mq137.last_error = ESP_ERR_NOT_SUPPORTED;
+}
+
+const char *aux_gas_status_text(void)
+{
+    return "SCD41 正常（仿真数据）";
+}
+
+size_t services_format_sensor_json(char *buf, size_t len)
+{
+    if (buf == NULL || len == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    return 0;
 }
 
 bool net_wifi_enabled(void)

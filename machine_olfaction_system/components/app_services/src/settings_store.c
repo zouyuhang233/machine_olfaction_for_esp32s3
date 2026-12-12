@@ -52,7 +52,7 @@ esp_err_t settings_store_init(void)
     uint32_t u32;
     size_t len;
     uint8_t display_cfg_ver = 0;
-    bool migrate_rotation = nvs_get_u8(s_nvs, "disp_ver", &display_cfg_ver) != ESP_OK || display_cfg_ver < 2;
+    bool migrate_rotation = nvs_get_u8(s_nvs, "disp_ver", &display_cfg_ver) != ESP_OK || display_cfg_ver < 4;
 
     if (nvs_get_u8(s_nvs, "wifi_en", &u8) == ESP_OK) s_settings.wifi_enabled = u8;
     if (nvs_get_u8(s_nvs, "ble_en", &u8) == ESP_OK) s_settings.ble_enabled = u8;
@@ -103,7 +103,7 @@ esp_err_t settings_save(void)
     err |= nvs_set_u8(s_nvs, "rotation", s_settings.rotation);
     err |= nvs_set_u8(s_nvs, "fan_auto", s_settings.fan_auto);
     err |= nvs_set_u8(s_nvs, "fan_speed", s_settings.fan_speed);
-    err |= nvs_set_u8(s_nvs, "disp_ver", 2);
+    err |= nvs_set_u8(s_nvs, "disp_ver", 4);
     err |= nvs_set_u8(s_nvs, "mb_addr", s_settings.modbus_addr);
     err |= nvs_set_u32(s_nvs, "mb_baud", s_settings.modbus_baud);
     err |= nvs_set_str(s_nvs, "server", s_settings.server);

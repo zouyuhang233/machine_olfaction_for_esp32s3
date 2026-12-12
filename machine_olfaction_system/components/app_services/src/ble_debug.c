@@ -61,11 +61,6 @@ static int ble_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
         ESP_LOGI(TAG, "BLE RX: %s", command);
         return 0;
     }
-    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        /* 诊断用：上位机在服务发现阶段若来读本特征，这里能看到 */
-        ESP_LOGI(TAG, "BLE RX: read FFE1 (attr=%u)", (unsigned)attr_handle);
-        return BLE_ATT_ERR_UNLIKELY;
-    }
     ESP_LOGW(TAG, "BLE RX: unexpected access op=%d attr=%u",
              (int)ctxt->op, (unsigned)attr_handle);
     return BLE_ATT_ERR_UNLIKELY;
@@ -128,31 +123,15 @@ static void ble_send_hello(void)
 static void ble_debug_data_task(void *arg)
 {
     (void)arg;
-    char temp[24], humi[24], press[24], rs[24];
     for (;;) {
         if (s_connected && s_notify_enabled) {
-            sensor_data_t d;
-            sensor_get(&d);
-
-            if (d.valid && isfinite(d.temp)) snprintf(temp, sizeof(temp), "%.2f", d.temp);
-            else strcpy(temp, "null");
-            if (d.valid && isfinite(d.humi)) snprintf(humi, sizeof(humi), "%.2f", d.humi);
-            else strcpy(humi, "null");
-            if (d.valid && isfinite(d.press)) snprintf(press, sizeof(press), "%.2f", d.press);
-            else strcpy(press, "null");
-            if (d.gas_valid && isfinite(d.rs)) snprintf(rs, sizeof(rs), "%.2f", d.rs);
-            else strcpy(rs, "null");
-
-            char line[320];
-            snprintf(line, sizeof(line),
-                     "{\"type\":\"sensor\",\"ms\":%lld,\"temp_c\":%s,\"humidity_pct\":%s,"
-                     "\"pressure_hpa\":%s,\"gas_kohm\":%s,\"valid\":%s,\"gas_valid\":%s,"
-                     "\"present\":%s,\"chip_id\":%u,\"variant_id\":%u,\"sample\":%lu}\n",
-                     (long long)(esp_timer_get_time() / 1000), temp, humi, press, rs,
-                     d.valid ? "true" : "false", d.gas_valid ? "true" : "false",
-                     d.present ? "true" : "false", (unsigned)d.chip_id,
-                     (unsigned)d.variant_id, (unsigned long)d.sample_count);
-            ble_send_line(line);
+            char line[460];
+            size_t n = services_format_sensor_json(line, sizeof(line) - 2);
+            if (n > 0) {
+                line[n] = '\n';
+                line[n + 1] = '\0';
+                ble_send_line(line);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

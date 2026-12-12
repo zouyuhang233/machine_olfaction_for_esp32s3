@@ -414,7 +414,7 @@ void ui_result_screen_init(void)
     lv_obj_add_event_cb(aidogui_ui.result.ResultExitSurface, _ui_object_deleted, LV_EVENT_DELETE, &aidogui_ui.result.ResultExitSurface);
     lv_obj_add_event_cb(aidogui_ui.result.ResultStage, _ui_object_deleted, LV_EVENT_DELETE, &aidogui_ui.result.ResultStage);
     /* 启动工程配置为自动播放的动画，延迟参数单位为毫秒。 */
-    result_glow_240_Animation(aidogui_ui.result.InnerGlow, 0);
+    /* Full-glow animation disabled: it blocks input and causes redraw stalls. */
     /* 更新布局，让创建钩子读取到最终控件位置和尺寸。 */
 
     lv_obj_update_layout(aidogui_ui.result.root);

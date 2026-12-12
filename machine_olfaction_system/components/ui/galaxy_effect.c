@@ -164,9 +164,15 @@ static void galaxy_create(lv_obj_t *stage)
     lv_obj_move_to_index(s_root, 0);
     ESP_LOGI(TAG, "accretion field created: %d particles", GALAXY_PARTICLE_COUNT);
 }
+static bool galaxy_arcs_valid(void)
+{
+    return galaxy_root_valid() && s_disk_outer != NULL && s_disk_inner != NULL &&
+           lv_obj_is_valid(s_disk_outer) && lv_obj_is_valid(s_disk_inner);
+}
+
 static void galaxy_update_arcs(float dt)
 {
-    if (!galaxy_root_valid()) return;
+    if (!galaxy_arcs_valid()) return;
     s_disk_angle_outer += dt * (8.0f + 11.0f * s_speed);
     s_disk_angle_inner -= dt * (6.0f + 8.0f * s_spin);
     if (s_disk_angle_outer > 360.0f) s_disk_angle_outer -= 360.0f;
@@ -208,6 +214,10 @@ static void galaxy_timer_cb(lv_timer_t *timer)
     s_brightness += (target_brightness - s_brightness) * ease;
     s_max_radius += (target_radius - s_max_radius) * ease;
 
+    if (!galaxy_arcs_valid()) {
+        galaxy_clear_references();
+        return;
+    }
     galaxy_update_arcs(dt);
     lv_obj_set_style_arc_opa(s_disk_outer, (lv_opa_t)(45.0f + 70.0f * s_brightness), LV_PART_INDICATOR);
     lv_obj_set_style_arc_opa(s_disk_inner, (lv_opa_t)(48.0f + 58.0f * s_brightness), LV_PART_INDICATOR);
@@ -261,10 +271,15 @@ void galaxy_effect_attach(lv_obj_t *stage, galaxy_mode_t mode, int center_x, int
     s_mode = mode;
 
     if (mode == GALAXY_MODE_OFF || stage == NULL) {
-        if (galaxy_root_valid()) lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+        if (galaxy_root_valid()) lv_obj_delete(s_root);
+        galaxy_clear_references();
         return;
     }
 
+    if (galaxy_root_valid() && lv_obj_get_parent(s_root) != stage) {
+        lv_obj_delete(s_root);
+        galaxy_clear_references();
+    }
     if (!galaxy_root_valid()) {
         galaxy_clear_references();
         galaxy_create(stage);

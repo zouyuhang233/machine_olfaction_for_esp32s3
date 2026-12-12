@@ -614,7 +614,7 @@ void ui_screen1_screen_init(void)
     lv_obj_add_event_cb(aidogui_ui.screen1.MicGlyph, _ui_object_deleted, LV_EVENT_DELETE, &aidogui_ui.screen1.MicGlyph);
     lv_obj_add_event_cb(aidogui_ui.screen1.HomeStage, _ui_object_deleted, LV_EVENT_DELETE, &aidogui_ui.screen1.HomeStage);
     /* 启动工程配置为自动播放的动画，延迟参数单位为毫秒。 */
-    home_pulse_240_Animation(aidogui_ui.screen1.PulseRing, 0);
+    /* Full-ring animation disabled: it blocks input and causes redraw stalls. */
     /* 更新布局，让创建钩子读取到最终控件位置和尺寸。 */
 
     lv_obj_update_layout(aidogui_ui.screen1.root);

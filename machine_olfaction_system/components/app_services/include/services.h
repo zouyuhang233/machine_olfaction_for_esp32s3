@@ -43,6 +43,7 @@ typedef struct {
     bool present;         /* I²C 上找到 BME690 */
     bool valid;           /* 最近一次环境测量成功 */
     bool gas_valid;       /* 最近一次 Rs 有效 */
+    bool heat_stable;     /* 加热已稳定；false 表示预热首帧 */
     uint8_t chip_id;      /* 0x61 */
     uint8_t variant_id;   /* BME690 = 0x02 */
     uint32_t sample_count;
@@ -63,6 +64,9 @@ typedef struct {
 /** 预留辅助气体通道的线程安全快照；未接入时 present=false。 */
 void aux_gas_get(aux_gas_data_t *out);
 const char *aux_gas_status_text(void);
+
+/** 统一格式化当前 BME690 + SCD41 传感快照为单行 JSON（供串口 OLF_JSON 与 BLE FFE1 共用）。 */
+size_t services_format_sensor_json(char *buf, size_t len);
 
 bool history_capture_current(void);
 int history_count(void);

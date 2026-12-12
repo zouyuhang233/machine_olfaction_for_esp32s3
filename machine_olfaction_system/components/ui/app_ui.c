@@ -273,6 +273,10 @@ static lv_obj_t *menu_scroll_ensure(ui_screen_id_t id)
     if (!object_ok(stage)) return NULL;
 
     lv_obj_t *container = *slot;
+    if (object_ok(container) && lv_obj_get_parent(container) != stage) {
+        *slot = NULL;
+        container = NULL;
+    }
     if (!object_ok(container)) {
         container = lv_obj_create(stage);
         lv_obj_remove_style_all(container);
@@ -324,10 +328,10 @@ static lv_obj_t *menu_history_ensure(ui_screen_id_t id)
 {
     bool light = id == SCR_MENU_LIGHT;
     lv_obj_t **slot = light ? &s_history_button_light : &s_history_button_dark;
-    if (object_ok(*slot)) return *slot;
-
     lv_obj_t *parent = menu_scroll_ensure(id);
     if (!object_ok(parent)) return NULL;
+    if (object_ok(*slot) && lv_obj_get_parent(*slot) == parent) return *slot;
+    *slot = NULL;
 
     lv_obj_t *button = lv_obj_create(parent);
     lv_obj_remove_style_all(button);
@@ -363,10 +367,10 @@ static lv_obj_t *menu_fan_ensure(ui_screen_id_t id)
 {
     bool light = id == SCR_MENU_LIGHT;
     lv_obj_t **slot = light ? &s_fan_button_light : &s_fan_button_dark;
-    if (object_ok(*slot)) return *slot;
-
     lv_obj_t *parent = menu_scroll_ensure(id);
     if (!object_ok(parent)) return NULL;
+    if (object_ok(*slot) && lv_obj_get_parent(*slot) == parent) return *slot;
+    *slot = NULL;
 
     lv_obj_t *button = lv_obj_create(parent);
     lv_obj_remove_style_all(button);
@@ -1496,6 +1500,7 @@ static void handle_history_key(button_id_t key, bool repeat)
 
 static void navigate_home(void)
 {
+    galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
     fan_apply_idle();
     finish_edit_mode(true);
     init_screen_for(SCR_HOME);
@@ -1506,6 +1511,7 @@ static void navigate_home(void)
 
 static void navigate_to(ui_screen_id_t target, int animation)
 {
+    galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
     finish_edit_mode(true);
     init_screen_for(target);
     prepare_screen_for_display(target);
@@ -1592,6 +1598,7 @@ static void cancel_measure_timer(void)
 
 static void show_result(void)
 {
+    galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
     fan_apply_result();
     cancel_measure_timer();
     bool saved = history_capture_current();
@@ -1619,6 +1626,7 @@ static void measure_done_cb(lv_timer_t *timer)
 
 static void start_measurement(void)
 {
+    galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
     fan_apply_detection();
     finish_edit_mode(true);
     init_screen_for(SCR_DETECTION);
@@ -1781,8 +1789,10 @@ static void refresh_monitor(void)
 {
     sensor_data_t d;
     sensor_get(&d);
+    aux_gas_data_t aux;
+    aux_gas_get(&aux);
 
-    bool rs_valid = d.gas_valid && isfinite(d.rs);
+    bool rs_valid = d.gas_valid && d.heat_stable && isfinite(d.rs);
     int rs_value = rs_valid ? (int)(d.rs + 0.5f) : 0;
     int axis_max = 10;
     if (rs_value > 10) axis_max = 20;
@@ -1823,8 +1833,13 @@ static void refresh_monitor(void)
     } else {
         snprintf(line2, sizeof(line2), "气压 --    气阻 --");
     }
-    if (isfinite(d.tvoc)) snprintf(line3, sizeof(line3), "响应 %.2f    TVOC %.0f", d.tvoc / 300.0f, d.tvoc);
-    else snprintf(line3, sizeof(line3), "响应 --    TVOC --");
+    if (aux.scd41.present && aux.scd41.valid) {
+        if (isfinite(d.tvoc)) snprintf(line3, sizeof(line3), "CO2 %u ppm    TVOC %.0f", (unsigned)aux.scd41.co2_ppm, d.tvoc);
+        else snprintf(line3, sizeof(line3), "CO2 %u ppm    TVOC --", (unsigned)aux.scd41.co2_ppm);
+    } else {
+        if (isfinite(d.tvoc)) snprintf(line3, sizeof(line3), "CO2 -- ppm    TVOC %.0f", d.tvoc);
+        else snprintf(line3, sizeof(line3), "CO2 -- ppm    TVOC --");
+    }
     set_label_text(s_monitor_values1, line1);
     set_label_text(s_monitor_values2, line2);
     set_label_text(s_monitor_values3, line3);

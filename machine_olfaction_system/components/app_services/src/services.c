@@ -30,6 +30,11 @@ static const char *TAG = "services";
 #define AUX_TASK_STACK       4096
 #define AUX_TASK_PRIO        4
 
+/* 当前阶段仅启用 BME690 + SCD41；MQ-137 暂不启用，保持 GPIO21 加热关闭。 */
+#ifndef APP_ENABLE_MQ137
+#define APP_ENABLE_MQ137     0
+#endif
+
 #define SU03T_UART_PORT      UART_NUM_1
 #define SU03T_UART_TX_GPIO   15
 #define SU03T_UART_RX_GPIO   16
@@ -161,6 +166,7 @@ static void sensor_cache_reset(void)
     s_sensor_cache.data.present = false;
     s_sensor_cache.data.valid = false;
     s_sensor_cache.data.gas_valid = false;
+    s_sensor_cache.data.heat_stable = false;
     s_sensor_cache.data.age_ms = UINT32_MAX;
 }
 
@@ -187,6 +193,7 @@ static void sensor_cache_store(const bme690_sample_t *sample)
     d->present = true;
     d->valid = sample->valid;
     d->gas_valid = sample->gas_valid;
+    d->heat_stable = sample->heat_stable;
     d->chip_id = sample->chip_id;
     d->variant_id = sample->variant_id;
     d->age_ms = 0;
@@ -209,6 +216,7 @@ static void sensor_cache_mark_failed(bool present)
     d->present = present;
     d->valid = false;
     d->gas_valid = false;
+    d->heat_stable = false;
     d->temp = NAN;
     d->humi = NAN;
     d->press = NAN;
@@ -223,34 +231,70 @@ static void sensor_cache_mark_failed(bool present)
 }
 
 
-static void serial_debug_publish_sample(const bme690_sample_t *sample, uint32_t sample_count)
+size_t services_format_sensor_json(char *buf, size_t len)
 {
-    char temp[24], humi[24], press[24], rs[24];
-    if (sample->valid && isfinite(sample->temperature_c))
-        snprintf(temp, sizeof(temp), "%.2f", sample->temperature_c);
-    else
-        strcpy(temp, "null");
-    if (sample->valid && isfinite(sample->humidity_pct))
-        snprintf(humi, sizeof(humi), "%.2f", sample->humidity_pct);
-    else
-        strcpy(humi, "null");
-    if (sample->valid && isfinite(sample->pressure_hpa))
-        snprintf(press, sizeof(press), "%.2f", sample->pressure_hpa);
-    else
-        strcpy(press, "null");
-    if (sample->gas_valid && isfinite(sample->gas_resistance_ohm))
-        snprintf(rs, sizeof(rs), "%.2f", sample->gas_resistance_ohm / 1000.0f);
-    else
-        strcpy(rs, "null");
+    if (buf == NULL || len == 0) {
+        return 0;
+    }
 
-    ESP_LOGI(TAG,
-             "OLF_JSON {\"type\":\"sensor\",\"ms\":%lld,\"temp_c\":%s,\"humidity_pct\":%s,"
-             "\"pressure_hpa\":%s,\"gas_kohm\":%s,\"valid\":%s,\"gas_valid\":%s,"
-             "\"present\":true,\"chip_id\":%u,\"variant_id\":%u,\"sample\":%lu}",
-             (long long)(esp_timer_get_time() / 1000), temp, humi, press, rs,
-             sample->valid ? "true" : "false", sample->gas_valid ? "true" : "false",
-             (unsigned)sample->chip_id, (unsigned)sample->variant_id,
-             (unsigned long)sample_count);
+    sensor_data_t d;
+    sensor_get(&d);
+
+    aux_gas_data_t aux;
+    aux_gas_get(&aux);
+
+    char temp[24], humi[24], press[24], rs[24];
+    char co2[24], scd_temp[24], scd_humi[24];
+
+    if (d.valid && isfinite(d.temp)) snprintf(temp, sizeof(temp), "%.2f", d.temp);
+    else strcpy(temp, "null");
+    if (d.valid && isfinite(d.humi)) snprintf(humi, sizeof(humi), "%.2f", d.humi);
+    else strcpy(humi, "null");
+    if (d.valid && isfinite(d.press)) snprintf(press, sizeof(press), "%.2f", d.press);
+    else strcpy(press, "null");
+    if (d.gas_valid && isfinite(d.rs)) snprintf(rs, sizeof(rs), "%.2f", d.rs);
+    else strcpy(rs, "null");
+
+    if (aux.scd41.present && aux.scd41.valid) {
+        snprintf(co2, sizeof(co2), "%u", (unsigned)aux.scd41.co2_ppm);
+        if (isfinite(aux.scd41.temperature_c)) snprintf(scd_temp, sizeof(scd_temp), "%.2f", aux.scd41.temperature_c);
+        else strcpy(scd_temp, "null");
+        if (isfinite(aux.scd41.humidity_pct)) snprintf(scd_humi, sizeof(scd_humi), "%.2f", aux.scd41.humidity_pct);
+        else strcpy(scd_humi, "null");
+    } else {
+        strcpy(co2, "null");
+        strcpy(scd_temp, "null");
+        strcpy(scd_humi, "null");
+    }
+
+    int written = snprintf(
+        buf, len,
+        "{\"type\":\"sensor\",\"ms\":%lld,\"temp_c\":%s,\"humidity_pct\":%s,"
+        "\"pressure_hpa\":%s,\"gas_kohm\":%s,\"valid\":%s,\"gas_valid\":%s,"
+        "\"heat_stable\":%s,\"present\":%s,\"chip_id\":%u,\"variant_id\":%u,\"sample\":%lu,"
+        "\"co2_ppm\":%s,\"scd41_temp_c\":%s,\"scd41_humi_pct\":%s,"
+        "\"scd41_present\":%s,\"scd41_valid\":%s}",
+        (long long)(esp_timer_get_time() / 1000), temp, humi, press, rs,
+        d.valid ? "true" : "false", d.gas_valid ? "true" : "false",
+        d.heat_stable ? "true" : "false", d.present ? "true" : "false",
+        (unsigned)d.chip_id, (unsigned)d.variant_id, (unsigned long)d.sample_count,
+        co2, scd_temp, scd_humi,
+        aux.scd41.present ? "true" : "false",
+        (aux.scd41.present && aux.scd41.valid) ? "true" : "false");
+
+    if (written < 0) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)written >= len ? (len - 1) : (size_t)written;
+}
+
+static void serial_debug_publish_sample(void)
+{
+    char json[448];
+    if (services_format_sensor_json(json, sizeof(json)) > 0) {
+        ESP_LOGI(TAG, "OLF_JSON %s", json);
+    }
 }
 
 static void sensor_task(void *arg)
@@ -260,6 +304,7 @@ static void sensor_task(void *arg)
     uint32_t good_samples = 0;
 
     for (;;) {
+        const int64_t cycle_start_us = esp_timer_get_time();
         esp_err_t err = bme690_init();
         if (err != ESP_OK) {
             sensor_cache_mark_failed(false);
@@ -292,7 +337,7 @@ static void sensor_task(void *arg)
         if (err == ESP_OK) {
             sensor_cache_store(&sample);
             good_samples++;
-            serial_debug_publish_sample(&sample, good_samples);
+            serial_debug_publish_sample();
             if (good_samples == 1 || (good_samples % 10U) == 0U) {
                 ESP_LOGI(TAG, "BME690 #%lu: %.2f°C %.2f%% %.2f hPa Rs=%.1f kΩ %s",
                          (unsigned long)good_samples,
@@ -311,7 +356,13 @@ static void sensor_task(void *arg)
                      bme690_status_text(bme690_last_status()));
         }
 
-        vTaskDelay(pdMS_TO_TICKS(BME690_SAMPLE_PERIOD_MS));
+        /* 补偿单次 forced 测量耗时，让采样周期稳定接近 1000 ms。 */
+        const int64_t elapsed_ms = (esp_timer_get_time() - cycle_start_us) / 1000;
+        int32_t wait_ms = BME690_SAMPLE_PERIOD_MS - (int32_t)elapsed_ms;
+        if (wait_ms < 50) {
+            wait_ms = 50;
+        }
+        vTaskDelay(pdMS_TO_TICKS(wait_ms));
     }
 }
 
@@ -320,7 +371,12 @@ static void aux_cache_refresh(void)
     scd41_data_t scd = {0};
     mq137_data_t mq = {0};
     scd41_get(&scd);
+#if APP_ENABLE_MQ137
     mq137_get(&mq);
+#else
+    mq.rs_kohm = NAN;
+    mq.last_error = ESP_ERR_NOT_SUPPORTED;
+#endif
 
     if (s_aux_lock == NULL || xSemaphoreTake(s_aux_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
         return;
@@ -337,13 +393,16 @@ static void aux_sensor_task(void *arg)
 
     for (;;) {
         (void)scd41_poll();
+#if APP_ENABLE_MQ137
         (void)mq137_poll();
+#endif
         aux_cache_refresh();
 
         if ((tick++ % 10U) == 0U) {
             scd41_data_t scd = {0};
-            mq137_data_t mq = {0};
             scd41_get(&scd);
+#if APP_ENABLE_MQ137
+            mq137_data_t mq = {0};
             mq137_get(&mq);
 
             char rs_text[24] = "--";
@@ -364,6 +423,15 @@ static void aux_sensor_task(void *arg)
                      rs_text,
                      mq.heater_on ? "ON" : "OFF",
                      (unsigned long)mq.warmup_remaining_ms);
+#else
+            if (scd.present && scd.valid) {
+                ESP_LOGI(TAG, "AUX: SCD41=OK CO2=%u ppm T=%.2f°C RH=%.1f%% (MQ137 disabled)",
+                         (unsigned)scd.co2_ppm, scd.temperature_c, scd.humidity_pct);
+            } else {
+                ESP_LOGI(TAG, "AUX: SCD41=%s CO2=-- ppm (MQ137 disabled)",
+                         scd.present ? "WAIT" : "N/A");
+            }
+#endif
         }
 
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -400,8 +468,13 @@ void services_init(void)
                            NULL, AUX_TASK_PRIO, NULL) != pdPASS) {
         ESP_LOGE(TAG, "辅助气体探测任务创建失败");
     } else {
+#if APP_ENABLE_MQ137
         ESP_LOGI(TAG, "辅助气体探测任务已启动：SCD41 0x%02X, ADS1115 0x%02X, MQ137 GPIO%d",
                  BOARD_SCD4X_I2C_ADDR, BOARD_ADS1115_I2C_ADDR, BOARD_MQ137_HEATER_GPIO);
+#else
+        ESP_LOGI(TAG, "辅助气体探测任务已启动：SCD41 0x%02X（MQ-137 暂不启用）",
+                 BOARD_SCD4X_I2C_ADDR);
+#endif
     }
 
     ESP_LOGI(TAG, "SU-03T UART1 ready: TX GPIO15, RX GPIO16, 9600 8N1");
@@ -473,6 +546,9 @@ void aux_gas_get(aux_gas_data_t *out)
 
 const char *aux_gas_status_text(void)
 {
+#if !APP_ENABLE_MQ137
+    return scd41_status_text();
+#else
     aux_gas_data_t d;
     aux_gas_get(&d);
     if (!d.scd41.present && !d.mq137.ads1115_present) {
@@ -485,6 +561,7 @@ const char *aux_gas_status_text(void)
         return "SCD41 已接入/MQ137 未接入";
     }
     return "ADS1115 已接入/SCD41 未接入";
+#endif
 }
 
 bool net_wifi_enabled(void)
