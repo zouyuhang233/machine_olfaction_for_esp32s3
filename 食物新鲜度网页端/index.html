@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>食物新鲜度 · 机器嗅觉终端</title>
+<meta name="description" content="ESP32-S3 机器嗅觉终端的网页控制台：演示数据、实时曲线、采样记录与外观设置。">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="食物新鲜度">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="icon" href="assets/icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="assets/icons/icon-192.png" sizes="192x192" type="image/png">
+<link rel="stylesheet" href="assets/css/app.css">
+<script>
+  /* 首帧前决定主题，避免闪白 */
+  try {
+    var t = localStorage.getItem('olffresh.theme') || 'system';
+    var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#000000' : '#F2F2F7');
+  } catch (e) {}
+</script>
+<script type="module" src="assets/js/app.js"></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <div class="scroll" id="scroll">
+      <main class="view" id="view"></main>
+    </div>
+    <nav class="tabbar" id="tabbar" aria-label="主导航" hidden></nav>
+    <div class="overlay-root" id="overlay"></div>
+  </div>
+  <div class="boot" id="boot" aria-live="polite">
+    <img class="boot__mark" src="assets/icons/logo.png" alt="" aria-hidden="true">
+    <p>正在载入</p>
+  </div>
+  <noscript>
+    <div class="noscript">本页面需要 JavaScript 才能运行。</div>
+  </noscript>
+</body>
+</html>

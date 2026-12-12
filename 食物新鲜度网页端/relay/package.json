@@ -1,0 +1,13 @@
+{
+  "name": "host-h5-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ESP32 <-> H5 WebSocket relay with presence API",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

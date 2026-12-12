@@ -1,0 +1,17 @@
+[Unit]
+Description=Host H5 WebSocket Relay (ESP32 to browser)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/host-h5-relay
+EnvironmentFile=/opt/host-h5-relay/relay.env
+Environment=PORT=3015
+Environment=HOST=127.0.0.1
+ExecStart=/usr/bin/node /opt/host-h5-relay/server.js
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target
