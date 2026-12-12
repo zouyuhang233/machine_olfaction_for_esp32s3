@@ -21,7 +21,7 @@ export function DeviceView() {
         <div class="navbar__trail"></div>
       </header>
 
-      <h2 class="lg-title" data-collapse-anchor>设备</h2>
+      <div class="scroll-anchor" data-collapse-anchor aria-hidden="true"></div>
 
       <section class="device-head">
         <img class="device-head__avatar" src="assets/icons/logo.png" alt="">
@@ -90,6 +90,19 @@ export function DeviceView() {
         <div class="group__label">连接与云端</div>
         <div class="card" id="statusCard"></div>
         <div class="group__foot">ESP32-S3 通过上位机配网连入 Wi-Fi 后，自动经 WSS 同步实时数据并写入云端 MySQL 数据库。</div>
+      </div>
+
+      <div class="group">
+        <div class="group__label">科研平台</div>
+        <div class="card">
+          <a class="row row--action" href="https://zouyuhang.online/olfaction/" target="_blank" rel="noopener noreferrer">
+            <span class="row__icon row__icon--blue" data-icon="doc" data-icon-size="17"></span>
+            <span class="row__body">
+              <span class="row__title">打开科研官网与数据集平台</span>
+              <span class="row__sub">数据集 / 论文 / 实时统计</span>
+            </span>
+          </a>
+        </div>
       </div>
     `;
 

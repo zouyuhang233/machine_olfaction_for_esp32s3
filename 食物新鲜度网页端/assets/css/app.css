@@ -691,8 +691,9 @@ html[data-theme="light"] .segmented__thumb { background: rgba(255, 255, 255, .94
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 var(--pad-r) 14px var(--pad-l);
+  padding: 6px var(--pad-r) 14px var(--pad-l);
 }
+.scroll-anchor { height: 1px; }
 .device-head__avatar {
   flex: none;
   width: 48px;

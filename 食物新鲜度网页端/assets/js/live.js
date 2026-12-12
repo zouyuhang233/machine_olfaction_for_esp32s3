@@ -4,9 +4,11 @@ import * as store from './store.js';
 
 const BASE = location.pathname.replace(/[^/]*$/, '');
 const PRESENCE_MS = 2500;
+const STATS_SYNC_MS = 15000;
 
 let socket = null;
 let pollTimer = 0;
+let statsTimer = 0;
 let retryTimer = 0;
 let retryDelay = 1000;
 let started = false;
@@ -18,6 +20,12 @@ export function startLive() {
   store.loadHistoryReadings(60);
   poll();
   pollTimer = window.setInterval(poll, PRESENCE_MS);
+  statsTimer = window.setInterval(() => {
+    if (!document.hidden) store.syncFromServer();
+  }, STATS_SYNC_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) store.syncFromServer();
+  });
 }
 
 async function poll() {

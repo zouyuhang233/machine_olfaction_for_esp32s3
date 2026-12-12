@@ -77,7 +77,6 @@ export function DetectView() {
       </header>
 
       <h2 class="lg-title" data-collapse-anchor>检测</h2>
-      <p class="lg-sub">采集 3.2 秒真实气体与环境数据，并同步至云端数据库。</p>
 
       <section class="dial-card">
         <div class="dial" id="dial" style="--p:0">

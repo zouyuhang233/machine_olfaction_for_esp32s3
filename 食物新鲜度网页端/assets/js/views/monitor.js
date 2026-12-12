@@ -38,7 +38,6 @@ export function MonitorView() {
       </header>
 
       <h2 class="lg-title" data-collapse-anchor>监测</h2>
-      <p class="lg-sub">自动加载云端历史，设备在线时每秒无缝刷新。</p>
 
       <div class="seg-wrap" id="metricSeg"></div>
       <div class="seg-wrap seg-wrap--sub" id="rangeSeg"></div>

@@ -24,7 +24,6 @@ export function SettingsView() {
       <h2 class="lg-title" data-collapse-anchor>设置</h2>
 
       <div class="group">
-        <div class="group__label">外观</div>
         <div class="card" style="padding:12px 14px 14px" id="themeCard"></div>
       </div>
 
@@ -36,6 +35,19 @@ export function SettingsView() {
       <div class="group" id="dangerGroup" hidden>
         <div class="group__label">数据管理</div>
         <div class="card" id="dangerCard"></div>
+      </div>
+
+      <div class="group">
+        <div class="group__label">关于</div>
+        <div class="card">
+          <a class="row row--action" href="https://zouyuhang.online/olfaction/" target="_blank" rel="noopener noreferrer">
+            <span class="row__icon row__icon--blue" data-icon="doc" data-icon-size="17"></span>
+            <span class="row__body">
+              <span class="row__title">打开科研官网与数据集平台</span>
+              <span class="row__sub">数据集 / 论文 / 实时统计</span>
+            </span>
+          </a>
+        </div>
       </div>
 
       <p class="settings-ver">食物新鲜度 · ESP32-S3 机器嗅觉终端 · Web 2.6</p>

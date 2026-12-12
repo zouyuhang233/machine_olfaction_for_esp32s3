@@ -126,7 +126,7 @@ start.cmd
 食物新鲜度网页端/
 ├─ index.html
 ├─ manifest.webmanifest
-├─ sw.js                      离线外壳（v2.0.6）
+├─ sw.js                      离线外壳（v2.6.7）
 ├─ server.mjs                 本地静态服务器
 ├─ start.cmd
 ├─ PROTOCOL.md                设备/中继/网页协议
