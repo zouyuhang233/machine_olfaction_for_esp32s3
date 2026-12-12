@@ -10,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Bluetooth SerialPort Charts)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Bluetooth SerialPort Charts Network)
 
 if(WIN32)
     enable_language(RC)
@@ -28,6 +28,10 @@ qt_add_executable(OlfactionBleDebug MANUAL_FINALIZATION
     src/MonitorPage.cpp
     src/WiFiPage.h
     src/WiFiPage.cpp
+    src/DatasetClient.h
+    src/DatasetClient.cpp
+    src/DatasetPage.h
+    src/DatasetPage.cpp
     src/charts/ChartTheme.h
     src/charts/ChartTheme.cpp
     src/charts/ChartStyle.h
@@ -43,6 +47,7 @@ target_link_libraries(OlfactionBleDebug PRIVATE
     Qt6::Bluetooth
     Qt6::SerialPort
     Qt6::Charts
+    Qt6::Network
 )
 
 if(WIN32)

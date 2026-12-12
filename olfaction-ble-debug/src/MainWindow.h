@@ -5,10 +5,12 @@
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QPixmap>
+#include <QStringList>
 #include <QPoint>
 
 #include "MonitorPage.h"
 #include "WiFiPage.h"
+#include "DatasetPage.h"
 #include "BleClient.h"
 #include "SerialClient.h"
 
@@ -44,6 +46,8 @@ public:
     void feedDemoStream(int count);
     void showSerialDemoSnapshot();
     void autoConnectSerial(const QString &portName, qint32 baudRate);
+    // 验收脚本入口（main.cpp --dataset-run / --dataset-flush 使用）
+    DatasetPage *datasetPage() const { return m_datasetPage; }
 
 public slots:
     void toggleSidebar();
@@ -56,6 +60,7 @@ protected:
 
 private slots:
     void toggleTheme();
+    void toggleLogPause(bool paused);
     void onWifiApply(const QString &ssid, const QString &pass);
     void startScan();
     void connectOrDisconnect();
@@ -97,6 +102,13 @@ private:
     void setControlButtonsEnabled(bool enabled);
     void updateKeypadGeometry();
     void updateLogTickerText();
+    void updateLogTickerGeometry();
+
+public:
+    // 验收钩子：把关键控件几何追加写到 path（日志条显隐前后对比用）
+    void dumpLayout(const QString &path, int tag);
+
+private:
     void updateLogTickerVisibility();
     void applySidebarWidth(int width, bool adjustContent = true);
 
@@ -129,6 +141,12 @@ private:
     QString m_statusBaseColor;
     QLabel *m_bleDeviceCountLabel = nullptr;
     QPlainTextEdit *m_logView = nullptr;
+
+    // 日志暂停（只停显示，数据照收）
+    QPushButton *m_logPauseButton = nullptr;
+    bool m_logPaused = false;
+    QLabel *m_logPausedHint = nullptr;
+    QStringList m_pausedLines;
     QProgressBar *m_scanProgress = nullptr;
     QProgressBar *m_serialProgress = nullptr;
     QStackedWidget *m_connectionStack = nullptr;
@@ -162,6 +180,7 @@ private:
     QLabel *m_statsLabel = nullptr;
     QElapsedTimer m_connTimer;
     quint64 m_frameCount = 0;
+    qint64 m_lastSensorLogMs = 0;   // 日志里采样行的上次输出时间
     bool m_statsArmed = false;
     ConnectionMode m_connectionMode = ConnectionMode::Ble;
     bool m_dark = false;
@@ -172,6 +191,7 @@ private:
     // 布局与可缩放控件
     QWidget *m_root = nullptr;
     QWidget *m_contentRow = nullptr;
+    QWidget *m_body = nullptr;
     QWidget *m_connectionCard = nullptr;
     QFrame *m_sidebarDivider = nullptr;
     QWidget *m_connectionContent = nullptr;
@@ -196,6 +216,7 @@ private:
     QPushButton *m_railDebugTab = nullptr;
     QStackedWidget *m_pageStack = nullptr;
     MonitorPage *m_monitorPage = nullptr;
+    DatasetPage *m_datasetPage = nullptr;
     SensorHistory m_history;
     QVariantAnimation *m_sidebarAnim = nullptr;
     bool m_sidebarCollapsed = false;

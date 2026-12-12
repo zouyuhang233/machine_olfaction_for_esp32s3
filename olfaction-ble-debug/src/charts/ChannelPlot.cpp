@@ -626,6 +626,10 @@ void ChannelPlot::resetYRange()
     if (m_yAxisMode == YAxisMode::FullScale) {
         m_yMin = m_fullScaleMin;
         m_yMax = m_fullScaleMax;
+    } else if (m_forceIntegerY) {
+        // 强制整数刻度时 0~1 会被四舍五入成 1/1/1/0/0，这里给一个足够宽的空量程
+        m_yMin = 0.0;
+        m_yMax = 1000.0;
     } else {
         m_yMin = 0.0;
         m_yMax = 1.0;
@@ -638,6 +642,10 @@ void ChannelPlot::setForceIntegerY(bool forceInt)
 {
     m_forceIntegerY = forceInt;
     applyYLabelFormat();
+    // 构造时先按默认（非整数）量程摆好轴，这里切到整数刻度后如果还没有数据，
+    // 立刻重摆一次空量程，否则 0~1 会被 %.0f 显示成 1/1/1/0/0
+    if (activeSeries()->count() == 0)
+        resetYRange();
 }
 
 // 按 Y 量程跨度选小数位。原来的固定 "%.2f" 在大量程下会输出 65535.00 这种长标签，
@@ -696,6 +704,34 @@ void ChannelPlot::rescale()
             const double margin = (yMax - yMin) * 0.15; // 上下留白，波峰波谷不贴着边框
             yMin -= margin;
             yMax += margin;
+        }
+
+        // 整数刻度：跨度太小（例如 CO₂ 在 1609~1610 之间）时，多个刻度会被
+        // 四舍五入成同一个整数标签。这里先把边界对齐到整数，再保证跨度至少
+        // 等于「刻度数 - 1」，这样每一格的步长 ≥ 1，标签就不会重复。
+        if (m_forceIntegerY) {
+            yMin = std::floor(yMin);
+            yMax = std::ceil(yMax);
+            const double needSpan = qMax(4, m_axisY->tickCount()) - 1.0;
+            if (yMax - yMin < needSpan) {
+                const double mid = (yMin + yMax) * 0.5;
+                yMin = std::floor(mid - needSpan * 0.5);
+                yMax = yMin + needSpan;
+                if (yMin < 0.0) {
+                    yMin = 0.0;
+                    yMax = needSpan;
+                }
+            }
+        } else {
+            // 普通两位小数轴同理：量程太窄时 21.39/21.39/21.40 会重复，
+            // 这里按刻度数给一个最小跨度（约 1.5 倍单格精度）。
+            const double ticks = qMax(3.0, double(m_axisY->tickCount()));
+            const double minSpan = 0.01 * (ticks - 1.0) * 1.5;
+            if (yMax - yMin < minSpan) {
+                const double mid = (yMin + yMax) * 0.5;
+                yMin = mid - minSpan * 0.5;
+                yMax = mid + minSpan * 0.5;
+            }
         }
 
         m_yMin = yMin;

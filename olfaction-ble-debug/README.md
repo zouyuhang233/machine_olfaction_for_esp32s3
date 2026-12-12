@@ -39,8 +39,13 @@ ESP32-S3 机器嗅觉项目的独立 Qt 6/C++ 调试上位机，支持 **BLE 蓝
 - `--size 1600x1000`：指定初始窗口尺寸。
 - `--toggle-sidebar [毫秒]`：启动后延时触发展开 / 收起，便于截图验收动画。
 - `--screenshot-delay <毫秒>`：配合 `--screenshot` 控制抓图时机。
-- `--tab 0|1|2`：启动后切到指定页（0 = 调试日志，1 = 数据实时查看，2 = WiFi 配置）。
+- `--tab 0|1|2|3`：启动后切到指定页（0 = 调试日志，1 = 数据实时查看，2 = WiFi 配置，3 = 数据集采集）。
+- `--dataset-run <结果.json>`：验收用，脚本化跑一次「等设备连接 → 批次就绪 → 三阶段录制（4/4/3 s）→ 直传」，把结果写进 JSON 后退出。环境变量：`OLF_DATASET_TOKEN`、`OLF_DATASET_BATCH`（批次 id）、可选 `OLF_DATASET_API`（覆盖 API 地址）。
+- `--dataset-flush <结果.json>`：验收用，启动后把 `offline_queue/` 里的样本按顺序补传，结果写 JSON 后退出。
+- `OLF_DS_LOG=<文件>`：把数据集页与网络层的 qDebug 落到文件（默认不输出），用于排查链路问题。
 - `--demo-stream <帧数>`：灌入 N 帧 1 Hz 的合成数据，用来验收监测页曲线（配合 `--tab 1`）。
+- `--pause-log`：启动 1.2 s 后自动按下日志「暂停」，便于截图验收。
+- `--dump-layout <文件>`：在 2 s / 8 s 各写一行关键控件几何（body / 内容行 / 左侧卡 / 页面 / 底部日志条），用于验证日志条显隐不会引起上方卡片位移。
 
 ## 功能
 
@@ -53,6 +58,9 @@ ESP32-S3 机器嗅觉项目的独立 Qt 6/C++ 调试上位机，支持 **BLE 蓝
 - 实时参数日志显示温度、湿度、气压、气体阻值和采样序号
 - **连接时长与接收帧数**：连接后日志标题右侧以纯文字显示 `已连接 00:00:14 · 已收 15 帧`；未连接时整段隐藏，不占位
 - 预热阶段（固件 `heat_stable=false`）显示「预热中 / Rs 未稳定」，不当作正常读数
+- **暂停日志**：标题栏「暂停」按钮可冻结日志显示（数据解析、曲线、帧数统计照常跑），暂停期间新日志缓存在内存并在按钮上显示条数 继续(N)，点一下按原顺序补刷回来（最多缓存 2000 条）
+- **日志里采样行每 5 秒一条**（数据仍按 1 Hz 接收：曲线、已收 N 帧 统计不受影响），避免一屏刷太快
+- 底部「最新日志」条是**独立叠放的子控件**（不加入任何 QLayout），只在 rootLayout 的底部留白带里定位，显示/隐藏不会让上方卡片重新排版，也不会抖动
 - 日志始终自动滚动到底部，只保留人读格式
 - 日志复制与清空
 - 深色 / 浅色主题切换，设置保存在本机 `QSettings`
@@ -196,3 +204,15 @@ C:\Users\<用户名>\Desktop\MSF-TM_FFE_调试台_白底.exe
   ```
 - 面板底部的状态行随回包变色：正在连接（琥珀）/ 已连接 + IP（绿）/ 连接失败（红）；连上设备后还会自动发一次 `{"cmd":"wifi_status"}` 拉当前状态。
 - 固件侧：`wifi_station.c`（STA + NVS 保存 + 5 次重连）、`cmd.c`（命令分发 + UART0 命令任务），凭据断电保留，下次上电自动重连。
+
+### 数据集采集页（第四个页签，2026-12-12 新增）
+
+上位机现在是主力测试数据采集与直传端：录制三阶段真实数据，一键写入科研数据集平台（`https://zouyuhang.online/olfaction/`，MySQL `olfaction_h5` 的 `ds_*` 表）。
+
+- **网站连接**：API 地址默认 `https://zouyuhang.online/olfaction/api`，上传密钥走密码掩码输入，点「测试连接」调用 `GET /api/ping` 后绿色胶囊显示「已连接 · N 批次 / M 样本」（失败会直接给出原因）；「打开数据集网站」用 `QDesktopServices` 打开官网。地址与密钥保存在 `QSettings`（`HKCU\Software\OlfactionLab\OlfactionBleDebug`）。
+- **批次与标注**：批次下拉从 `GET /api/batches` 同步（显示编码 · 大类 · 环境域 · 样本数），「新建批次」弹窗提交 `POST /api/batches`（大类 / 子类 / 环境域 / 重量 / 容器 / 备注）；新鲜度、可食用性、存放时长、感官评分、备注随样本上报。
+- **三阶段录制**：基线 10 s / 暴露 30 s / 恢复 15 s 可改，也可勾「手动结束」自己切阶段。录制期间把 `onLineReceived` 解析到的**同一份真实 sensor 帧**（1 Hz）按 `rel_ms` + `phase` 收集，界面显示阶段进度条、已采帧数、总时长，以及实时 Rs / CO₂ / 温度 / 湿度；固件 `heat_stable=false` 时给出「加热未稳定」提醒。
+- **自动直传**：录制结束组装 `POST /api/samples/upload`（`source_client=qt-host`，带 `X-Dataset-Token`），成功后展示服务端返回的 `sample_code` 与统计特征（R0、Rs 均值、Rs/R0 min、Rs 斜率、CO₂ 均值/峰值、绝对湿度、加热稳定占比），并刷新批次统计。
+- **离线缓存防丢**：上传时断网或服务返回非 2xx，整条 JSON 落盘到 `%APPDATA%\OlfactionLab\OlfactionBleDebug\offline_queue\`，界面显示「待补传 N 条」，点「一键补传」按时间顺序重试，成功即删除文件；「打开缓存目录」直接定位。
+- 实现：`src/DatasetClient.{h,cpp}`（`QNetworkAccessManager` + 离线队列，不阻塞 UI）、`src/DatasetPage.{h,cpp}`（页面）；`CMakeLists.txt` 增加 `Qt6::Network`。页面只用既有的 `panel / sectionTitle / subsectionTitle / fieldCaption / textInput / deviceCombo / primaryButton / secondaryButton / ghostButton` 样式，深/浅主题随主界面切换。
+- 验收截图：`docs/ui-dataset-dark.png`、`docs/ui-dataset-light.png`；直传后在网站上看到样本与波形的证据：`docs/web-dataset-from-qt.png`。脚本化验收（`--dataset-run` / `--dataset-flush`）的结果 JSON 只在验收时生成，仓库内不保留。

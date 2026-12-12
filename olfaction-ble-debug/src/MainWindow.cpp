@@ -43,6 +43,7 @@
 #include <QSerialPortInfo>
 #include <QStackedWidget>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QVariantAnimation>
 #include <QtMath>
@@ -315,6 +316,7 @@ void MainWindow::buildUi()
         {QStringLiteral("debug"), QStringLiteral("调试")},
         {QStringLiteral("monitor"), QStringLiteral("监测")},
         {QStringLiteral("wifi"), QStringLiteral("WiFi")},
+        {QStringLiteral("dataset"), QStringLiteral("数据集")},
     };
     auto *railTabGroup = new QButtonGroup(m_rail);
     railTabGroup->setExclusive(true);
@@ -361,6 +363,7 @@ void MainWindow::buildUi()
     rootRow->addWidget(m_rail, 0);
 
     auto *body = new QWidget(root);
+    m_body = body;
     rootRow->addWidget(body, 1);
 
     m_rootLayout = new QVBoxLayout(body);
@@ -702,6 +705,22 @@ void MainWindow::buildUi()
     logHead->addWidget(m_statsLabel);
     logHead->addSpacing(10);
 
+    // 暂停：只停住日志显示，链路与曲线照常跑
+    m_logPauseButton = new QPushButton(QStringLiteral("暂停"), logCard);
+    m_logPauseButton->setObjectName(QStringLiteral("textButton"));
+    m_logPauseButton->setCheckable(true);
+    m_logPauseButton->setFixedHeight(34);
+    m_logPauseButton->setToolTip(QStringLiteral("暂停滚动日志（数据仍在接收、曲线不受影响）"));
+    makePointer(m_logPauseButton);
+    connect(m_logPauseButton, &QPushButton::toggled, this, &MainWindow::toggleLogPause);
+    logHead->addWidget(m_logPauseButton);
+
+    m_logPausedHint = new QLabel(logCard);
+    m_logPausedHint->setObjectName(QStringLiteral("fieldCaption"));
+    m_logPausedHint->setVisible(false);
+    logHead->addWidget(m_logPausedHint);
+    logHead->addSpacing(4);
+
     auto *copyButton = new QPushButton(QStringLiteral("复制日志"), logCard);
     copyButton->setObjectName(QStringLiteral("ghostButton"));
     copyButton->setFixedHeight(34);
@@ -782,6 +801,19 @@ void MainWindow::buildUi()
     m_pageStack->addWidget(m_wifiPage);
     connect(m_wifiPage, &WiFiPage::applyRequested, this, &MainWindow::onWifiApply);
     connect(m_wifiPage, &WiFiPage::refreshRequested, this, &MainWindow::requestWifiStatus);
+
+    // 数据集采集页（页签 3）：把三阶段实测数据直传科研数据集平台
+    m_datasetPage = new DatasetPage(rightPanel);
+    m_pageStack->addWidget(m_datasetPage);
+    connect(m_datasetPage, &DatasetPage::logMessage, this, [this](const QString &message) {
+        appendLog(message);
+    });
+    connect(m_datasetPage, &DatasetPage::datasetChanged, this, [this]() {
+        // 上传成功后刷新底部提示，让用户确信数据已进库
+        if (m_footerNote)
+            m_footerNote->setText(QStringLiteral("数据集已更新 · 可在网站 /olfaction/dataset 查看"));
+    });
+
     m_pageStack->setCurrentIndex(0);
     right->addWidget(m_pageStack, 1);
 
@@ -799,7 +831,7 @@ void MainWindow::buildUi()
     m_logTicker = new QFrame(body);
     m_logTicker->setObjectName(QStringLiteral("logTicker"));
     auto *tickerLayout = new QHBoxLayout(m_logTicker);
-    tickerLayout->setContentsMargins(px(18), px(4), px(18), px(6));
+    tickerLayout->setContentsMargins(px(18), 0, px(18), 0);
     tickerLayout->setSpacing(0);
 
     m_logTickerLabel = new QLabel(m_logTicker);
@@ -809,7 +841,7 @@ void MainWindow::buildUi()
     m_logTickerLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     tickerLayout->addWidget(m_logTickerLabel, 1);
 
-    rootLayout->addWidget(m_logTicker, 0);
+    // 只做独立子控件叠放，不加入任何 QLayout：显示/隐藏都不会触发主界面重排
     m_logTicker->setVisible(false);
     setCentralWidget(root);
 
@@ -920,11 +952,17 @@ void MainWindow::applyTheme()
         QPushButton#railTab:hover { background: @HOVER@; border-color: @ACCENTSOFT@; }
         QPushButton#railTab:checked { background: @CHECKEDBG@; border-color: @CHECKEDBORDER@; }
         QStackedWidget#pageStack { background: transparent; border: none; }
+        /* 与 ghostButton 完全同款，只是不要描边 */
+        QPushButton#textButton { background: transparent; color: %3; border: 1px solid transparent; border-radius: 9px; font-size: 12px; padding: 0 10px; }
+        QPushButton#textButton:hover { background: %8; }
+        QPushButton#textButton:pressed { background: %8; }
+        QPushButton#textButton:checked { background: transparent; color: %5; }
+        QPushButton#textButton:disabled { color: %3; }
         QPushButton#toggleButton { background: transparent; color: %3; border: 1px solid %6; border-radius: 9px; font-size: 11px; font-weight: 600; padding: 0 11px; }
         QPushButton#toggleButton:hover { background: %8; }
         QPushButton#toggleButton:checked { background: %5; color: white; border-color: %5; }
         QFrame#logTicker { background: transparent; border: none; border-radius: 0; }
-        QLabel#logTickerText { color: %3; font-size: 11px; }
+        QLabel#logTickerText { color: %3; font-size: 11px; background: transparent; }
         QLabel#monitorCardTitle { color: %2; font-size: 13px; font-weight: 650; }
         QFrame#panelSeparator { background: %6; border: none; }
         QLineEdit#textInput { background: %7; border: 1px solid %6; border-radius: 11px; padding: 0 10px; color: %2; font-size: 12px; selection-background-color: %5; }
@@ -940,6 +978,24 @@ void MainWindow::applyTheme()
         QProgressBar#scanProgress { border: none; background: %6; border-radius: 1px; }
         QProgressBar#scanProgress::chunk { background: %5; border-radius: 1px; }
         QPlainTextEdit#logView { background: %7; color: %2; border: 1px solid %6; border-radius: 13px; padding: 12px; selection-background-color: %5; }
+        /* 数据集采集页：数字输入 / 复选框 / 阶段进度 / 状态胶囊 */
+        QSpinBox#numInput, QDoubleSpinBox#numInput { background: %7; border: 1px solid %6; border-radius: 11px; padding: 0 8px; color: %2; font-size: 12px; }
+        QSpinBox#numInput:hover, QDoubleSpinBox#numInput:hover { border-color: %9; }
+        QSpinBox#numInput:focus, QDoubleSpinBox#numInput:focus { border: 1px solid %5; }
+        QSpinBox#numInput:disabled, QDoubleSpinBox#numInput:disabled { color: %3; background: %8; }
+        QSpinBox#numInput::up-button, QSpinBox#numInput::down-button,
+        QDoubleSpinBox#numInput::up-button, QDoubleSpinBox#numInput::down-button { width: 0; border: none; }
+        QCheckBox#checkToggle { color: %2; font-size: 12px; font-weight: 600; spacing: 8px; }
+        QCheckBox#checkToggle::indicator { width: 15px; height: 15px; border-radius: 5px; border: 1px solid %6; background: %7; }
+        QCheckBox#checkToggle::indicator:hover { border-color: %5; }
+        QCheckBox#checkToggle::indicator:checked { background: %5; border-color: %5; }
+        QCheckBox#checkToggle:disabled { color: %3; }
+        QProgressBar#phaseProgress { background: %6; border: none; border-radius: 4px; }
+        QProgressBar#phaseProgress::chunk { background: %5; border-radius: 4px; }
+        QLabel#datasetStatusPill { background: %9; color: %3; border-radius: 11px; padding: 4px 12px; font-size: 11px; font-weight: 600; }
+        QLabel#datasetResultCode { color: %2; font-size: 13px; font-weight: 650; }
+        QLabel#datasetLiveValue { color: %2; font-size: 15px; font-weight: 650; }
+        QScrollArea#datasetScroll, QWidget#datasetContent { background: transparent; border: none; }
         /* 滚动条：细圆角、无箭头、无轨道底色；内容没超出时 Qt 按 AsNeeded 自动不显示 */
         QScrollBar:vertical { background: transparent; width: 13px; margin: 0px; border: none; }
         QScrollBar::handle:vertical { background: @SCROLLHANDLE@; min-height: 44px; border-radius: 3px; margin: 3px 3px; }
@@ -1024,6 +1080,8 @@ void MainWindow::applyTheme()
         m_monitorPage->applyTheme(m_dark);
     if (m_wifiPage)
         m_wifiPage->applyTheme(m_dark);
+    if (m_datasetPage)
+        m_datasetPage->applyTheme(m_dark);
     if (m_keypadOverlay) {
         const QString buttonBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.10)")
                                         : QStringLiteral("rgba(255, 255, 255, 0.84)");
@@ -1257,6 +1315,23 @@ void MainWindow::updateConnectionUi(const QString &text, bool connected, bool bu
     else color = stateColor(m_dark, false);
     updateStatusIndicator(color, connected);
 
+    // 数据集采集页：只有链路就绪才允许开始录制，并把链路名写进提示
+    if (m_datasetPage) {
+        QString linkText = QStringLiteral("未连接");
+        if (connected) {
+            if (m_connectionMode == ConnectionMode::Ble) {
+                const QString name = m_deviceCombo->currentText().trimmed();
+                linkText = name.isEmpty() ? QStringLiteral("BLE 设备")
+                                          : QStringLiteral("BLE · %1").arg(name);
+            } else {
+                const QString port = m_serialPortCombo->currentData().toString();
+                linkText = port.isEmpty() ? QStringLiteral("USB 串口")
+                                          : QStringLiteral("串口 · %1").arg(port);
+            }
+        }
+        m_datasetPage->setLinkState(connected, linkText);
+    }
+
     if (m_connectionMode == ConnectionMode::Ble) {
         m_scanProgress->setVisible(scanning);
         m_scanButton->setEnabled(!scanning && !busy && !connected);
@@ -1350,6 +1425,10 @@ void MainWindow::onLineReceived(const QByteArray &line)
                       .arg(object.value(QStringLiteral("device")).toString(),
                            object.value(QStringLiteral("fw")).toString())
                       .arg(object.value(QStringLiteral("interval_ms")).toInt()));
+        // 上报 dataset 页：设备名与固件版本会写进上传报文，便于溯源
+        if (m_datasetPage)
+            m_datasetPage->setDeviceIdentity(object.value(QStringLiteral("device")).toString(),
+                                             object.value(QStringLiteral("fw")).toString());
         return;
     }
 
@@ -1509,6 +1588,10 @@ void MainWindow::onLineReceived(const QByteArray &line)
         }
     }
 
+    // 数据集采集页：录制中把同一份真实帧存进待上传样本
+    if (m_datasetPage)
+        m_datasetPage->appendSensorFrame(object);
+
     QString human = QStringLiteral("T %1 °C   H %2 %RH   P %3 hPa   Rs %4 kΩ   %5")
                         .arg(tempText, humiText, pressText, gasText, sensorState);
 
@@ -1552,7 +1635,12 @@ void MainWindow::onLineReceived(const QByteArray &line)
                                   .arg(m_frameCount));
     }
 
-    appendLog(human, false);
+    // 日志里的采样行降频：数据照收（曲线、统计仍是 1 Hz），只在日志里每 5 秒留一条
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_lastSensorLogMs == 0 || nowMs - m_lastSensorLogMs >= 5000) {
+        m_lastSensorLogMs = nowMs;
+        appendLog(human, false);
+    }
 }
 
 void MainWindow::appendLog(const QString &message, bool notify)
@@ -1560,6 +1648,24 @@ void MainWindow::appendLog(const QString &message, bool notify)
     if (!m_logView) return;
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
     const QString line = QStringLiteral("[%1] %2").arg(stamp, message);
+
+    if (m_logPaused) {
+        // 暂停时只缓存，不上屏；数据解析、曲线、统计都照常
+        m_pausedLines.append(line);
+        if (m_pausedLines.size() > 2000)
+            m_pausedLines.removeFirst();
+        if (m_logPauseButton)
+            m_logPauseButton->setText(QStringLiteral("继续(%1)").arg(m_pausedLines.size()));
+        if (m_logPausedHint) {
+            m_logPausedHint->setText(QStringLiteral("已暂停 · 缓存 %1 条").arg(m_pausedLines.size()));
+            m_logPausedHint->setVisible(true);
+        }
+        if (m_logTickerLabel)
+            m_logTickerLabel->setText(QStringLiteral("日志已暂停 · 已缓存 %1 条，点「继续」回放")
+                                          .arg(m_pausedLines.size()));
+        return;
+    }
+
     m_logView->appendPlainText(line);
     m_lastLogLine = line;
     updateLogTickerText();
@@ -1842,7 +1948,7 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     m_pendingScale = computeUiScale(event->size().width(), event->size().height());
     m_scaleTimer->start();
     QTimer::singleShot(0, this, &MainWindow::updateKeypadGeometry);
-    updateLogTickerText();   // 宽度变了，省略号位置要重算
+    updateLogTickerGeometry();   // 叠放位置跟着窗口走，不参与排版
 }
 
 void MainWindow::showEvent(QShowEvent *event)
@@ -1853,6 +1959,7 @@ void MainWindow::showEvent(QShowEvent *event)
     const double scale = computeUiScale(width(), height());
     m_pendingScale = scale;
     applySidebarWidth(m_sidebarCollapsed ? 0 : px(kSidebarWidth));
+    updateLogTickerGeometry();
     if (qAbs(scale - m_uiScale) >= 0.015) {
         m_uiScale = scale;
         m_scaleGuard = true;
@@ -1948,6 +2055,12 @@ void MainWindow::applyScaleMetrics()
     if (m_rootLayout) {
         m_rootLayout->setContentsMargins(px(30), px(24), px(30), px(28));
         m_rootLayout->setSpacing(px(20));
+    }
+    if (m_logTicker) {
+        // 底部留白带高度变了，日志条重新贴合（仍不进布局）
+        if (QLayout *tickerLayout = m_logTicker->layout())
+            tickerLayout->setContentsMargins(px(18), 0, px(18), 0);
+        updateLogTickerGeometry();
     }
     if (m_headerLayout) {
         m_headerLayout->setContentsMargins(px(2), px(2), px(2), px(10));
@@ -2261,6 +2374,32 @@ void MainWindow::updateWifiStatus(const QJsonObject &object)
 
 // ------------------------------------------------------------ 底部日志条
 
+// 把日志条摆到 body 底部那条留白带里（rootLayout 的下边距），完全不占用排版空间
+void MainWindow::updateLogTickerGeometry()
+{
+    if (!m_logTicker || !m_body)
+        return;
+
+    const int marginX = px(30);
+    const int band = px(28);          // 与 rootLayout 的下边距一致
+    // 高度按字体实际行高来，别写死：写死 px(20) 再扣掉上下内边距，
+    // 中文字形下半截（如"备"）会被裁掉
+    int height = px(20);
+    if (m_logTickerLabel) {
+        const QFontMetrics metrics(m_logTickerLabel->font());
+        height = qMax(px(20), metrics.height() + px(2));
+    }
+    height = qMin(height, qMax(px(16), band - px(2)));
+    const int width = qMax(px(200), m_body->width() - marginX * 2);
+    const int y = m_body->height() - band + qMax(0, (band - height) / 2);
+
+    m_logTicker->setGeometry(marginX, y, width, height);
+    m_logTicker->raise();             // 压在卡片之上，避免被裁掉
+    if (m_keypadOverlay && m_keypadOverlay->isVisible())
+        m_keypadOverlay->raise();     // 虚拟按键面板仍然在最上层
+    updateLogTickerText();
+}
+
 void MainWindow::updateLogTickerText()
 {
     if (!m_logTickerLabel)
@@ -2283,12 +2422,75 @@ void MainWindow::updateLogTickerVisibility()
     const bool visible = m_pageStack->currentIndex() != 0;
     m_logTicker->setVisible(visible);
     if (visible) {
+        updateLogTickerGeometry();
         updateLogTickerText();
         if (m_logTickerTimer)
             m_logTickerTimer->start();
     } else if (m_logTickerTimer) {
         m_logTickerTimer->stop();
     }
+}
+
+void MainWindow::toggleLogPause(bool paused)
+{
+    m_logPaused = paused;
+
+    if (m_logPauseButton) {
+        const QSignalBlocker blocker(m_logPauseButton);
+        m_logPauseButton->setChecked(paused);
+        m_logPauseButton->setText(paused ? QStringLiteral("继续")
+                                         : QStringLiteral("暂停"));
+        m_logPauseButton->setToolTip(paused
+            ? QStringLiteral("已暂停：点一下把缓存的日志刷上来")
+            : QStringLiteral("暂停滚动日志（数据仍在接收、曲线不受影响）"));
+    }
+
+    if (paused) {
+        if (m_logTickerLabel)
+            m_logTickerLabel->setText(QStringLiteral("日志已暂停"));
+        if (m_logPausedHint) {
+            m_logPausedHint->setText(QStringLiteral("已暂停 · 缓存 %1 条").arg(m_pausedLines.size()));
+            m_logPausedHint->setVisible(true);
+        }
+        return;
+    }
+
+    if (m_logPausedHint)
+        m_logPausedHint->setVisible(false);
+
+    // 恢复：把暂停期间缓存的日志补上，再回到最新一条
+    if (m_logView && !m_pausedLines.isEmpty()) {
+        m_logView->appendPlainText(m_pausedLines.join(QLatin1Char('\n')));
+        m_lastLogLine = m_pausedLines.last();
+        m_pausedLines.clear();
+        auto *bar = m_logView->verticalScrollBar();
+        bar->setValue(bar->maximum());
+    }
+    updateLogTickerText();
+}
+
+void MainWindow::dumpLayout(const QString &path, int tag)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::Append | QIODevice::Text))
+        return;
+    QTextStream s(&f);
+    const auto rect = [](QWidget *w) {
+        if (!w)
+            return QStringLiteral("null");
+        const QRect g = w->geometry();
+        return QStringLiteral("[%1,%2 %3x%4]%5")
+            .arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height())
+            .arg(w->isVisible() ? QStringLiteral("v") : QStringLiteral("h"));
+    };
+    s << "tag=" << tag
+      << " body=" << rect(m_body)
+      << " row=" << rect(m_contentRow)
+      << " sidebar=" << rect(m_connectionCard)
+      << " page=" << rect(m_pageStack ? m_pageStack->currentWidget() : nullptr)
+      << " ticker=" << rect(m_logTicker)
+      << " scale=" << m_uiScale
+      << "\n";
 }
 
 void MainWindow::updateRailIcons()

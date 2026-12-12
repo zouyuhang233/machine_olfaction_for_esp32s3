@@ -1,7 +1,16 @@
 #include <QApplication>
+#include <QDateTime>
+#include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QFont>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMutex>
+#include <QPainter>
+#include <QImage>
 #include <QPixmap>
 #include <QScreen>
 #include <QSettings>
@@ -17,7 +26,7 @@ namespace {
 QPixmap captureWindow(QWidget &window)
 {
     // QWidget::grab() 在带图标/特效的界面上会崩，这里只用屏幕抓取；
-    // 抓不到就短暂重试，再不行返回空图（截图钩子会跳过），绝不退回 grab()。
+    // 抓不到就短暂重试，再不行退回离屏 render()（纯控件绘制，不受遮挡影响）。
     for (int attempt = 0; attempt < 4; ++attempt) {
         if (QScreen *screen = window.screen()) {
             const QPixmap shot = screen->grabWindow(window.winId());
@@ -26,7 +35,18 @@ QPixmap captureWindow(QWidget &window)
         }
         QThread::msleep(80);
     }
-    return QPixmap();
+
+    // 桌面被别的窗口盖住 / 锁屏时 grabWindow 会返回空图，这里退到控件自身绘制
+    const qreal dpr = window.devicePixelRatioF();
+    QImage image(QSize(qRound(window.width() * dpr), qRound(window.height() * dpr)),
+                 QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(dpr);
+    image.fill(Qt::transparent);
+    {
+        QPainter painter(&image);
+        window.render(&painter);
+    }
+    return QPixmap::fromImage(image);
 }
 }
 
@@ -34,6 +54,26 @@ int main(int argc, char *argv[])
 {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+
+    // 诊断用：OLF_DS_LOG=<path> 时把 qDebug 落到文件（默认不写任何日志）
+    static QFile s_logFile;
+    static QMutex s_logMutex;
+    if (qEnvironmentVariableIsSet("OLF_DS_LOG")) {
+        s_logFile.setFileName(qEnvironmentVariable("OLF_DS_LOG"));
+        if (s_logFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &ctx, const QString &msg) {
+                Q_UNUSED(ctx);
+                const char *level = type == QtDebugMsg ? "D" : type == QtInfoMsg ? "I"
+                                    : type == QtWarningMsg ? "W" : "E";
+                QMutexLocker locker(&s_logMutex);
+                s_logFile.write(QStringLiteral("%1 [%2] %3\n")
+                                    .arg(QDateTime::currentMSecsSinceEpoch())
+                                    .arg(QString::fromLatin1(level), msg)
+                                    .toUtf8());
+                s_logFile.flush();
+            });
+        }
+    }
 
     QApplication app(argc, argv);
     QApplication::setStyle(QStringLiteral("Fusion"));
@@ -91,6 +131,13 @@ int main(int argc, char *argv[])
         QTimer::singleShot(300, &window, [&window, frames]() { window.feedDemoStream(qMax(2, frames)); });
     }
 
+    // 验收用：启动后延时把日志页的"暂停"按下
+    if (args.contains(QStringLiteral("--pause-log"))) {
+        QTimer::singleShot(1200, &window, [&window]() {
+            QMetaObject::invokeMethod(&window, "toggleLogPause", Q_ARG(bool, true));
+        });
+    }
+
     const int tabIndex = args.indexOf(QStringLiteral("--tab"));
     if (tabIndex >= 0 && tabIndex + 1 < args.size()) {
         const int page = args.at(tabIndex + 1).toInt();
@@ -125,6 +172,80 @@ int main(int argc, char *argv[])
             });
             timer->start(35);
         });
+    }
+
+    // 验收用：把关键控件几何写到文件，用来确认"日志条显隐不影响上方卡片"
+    const int dumpIndex = args.indexOf(QStringLiteral("--dump-layout"));    if (dumpIndex >= 0 && dumpIndex + 1 < args.size()) {
+        const QString path = args.at(dumpIndex + 1);
+        QFile::remove(path);
+        for (int t : {2000, 8000}) {
+            QTimer::singleShot(t, &window, [&window, path, t]() {
+                window.dumpLayout(path, t);
+            });
+        }
+    }
+    // 验收用：脚本化跑一次「设备连接 → 三阶段录制 → 直传数据集」，结果写 JSON 后退出。
+    //   环境变量：OLF_DATASET_TOKEN=...  OLF_DATASET_BATCH=<id>  [OLF_DATASET_API=...]
+    //   示例：OlfactionBleDebug.exe --serial-connect COM12 --tab 3 --dataset-run result.json
+    const int datasetRunIndex = args.indexOf(QStringLiteral("--dataset-run"));
+    const int datasetFlushIndex = args.indexOf(QStringLiteral("--dataset-flush"));
+    const bool datasetRun = datasetRunIndex >= 0 && datasetRunIndex + 1 < args.size();
+    const bool datasetFlush = datasetFlushIndex >= 0 && datasetFlushIndex + 1 < args.size();
+    if (datasetRun || datasetFlush) {
+        const QString outPath = datasetRun ? args.at(datasetRunIndex + 1)
+                                           : args.at(datasetFlushIndex + 1);
+        QFile::remove(outPath);
+
+        DatasetPage *page = window.datasetPage();
+        page->configureForScriptedRun(qEnvironmentVariable("OLF_DATASET_TOKEN"),
+                                      qEnvironmentVariableIntValue("OLF_DATASET_BATCH"),
+                                      qEnvironmentVariable("OLF_DATASET_API"),
+                                      4, 4, 3);
+
+        auto *timer = new QTimer(&window);
+        // 按值持有：QElapsedTimer 可拷贝，lambda 捕获副本即可，避免 new 出来没人释放
+        QElapsedTimer clock;
+        clock.start();
+        bool started = false;
+
+        QObject::connect(timer, &QTimer::timeout, &window,
+                         [&window, &app, page, timer, clock, started, outPath, datasetRun]() mutable {
+                             const qint64 elapsed = clock.elapsed();
+                             if (datasetRun && !started && page->linkConnected() && page->batchReady()
+                                 && elapsed > 4000) {
+                                 started = page->startScriptedRecording();
+                                 qDebug() << "[ds] scripted start attempt ->" << started
+                                          << "link=" << page->linkConnected()
+                                          << "batchReady=" << page->batchReady();
+                             }
+                             const bool finished = page->scriptedRunDone();
+                             const qint64 limit = datasetRun ? 60000 : 25000;
+                             if (!finished && elapsed < limit)
+                                 return;
+
+                             QJsonObject out;
+                             out.insert(QStringLiteral("mode"),
+                                        datasetRun ? QStringLiteral("run") : QStringLiteral("flush"));
+                             out.insert(QStringLiteral("finished"), finished);
+                             out.insert(QStringLiteral("uploaded"), page->lastUploadOk());
+                             out.insert(QStringLiteral("error"), page->lastUploadError());
+                             out.insert(QStringLiteral("result"), page->lastUploadResult());
+                             out.insert(QStringLiteral("queueDir"), page->queueDirPath());
+                             out.insert(QStringLiteral("queuePending"), page->queuePending());
+                             out.insert(QStringLiteral("elapsedMs"), static_cast<double>(elapsed));
+
+                             QFile file(outPath);
+                             if (file.open(QIODevice::WriteOnly))
+                                 file.write(QJsonDocument(out).toJson(QJsonDocument::Indented));
+                             file.close();
+                             timer->stop();
+                             app.quit();
+                         });
+        timer->start(300);
+
+        if (datasetFlush) {
+            QTimer::singleShot(1500, &window, [page]() { page->flushQueueNow(); });
+        }
     }
 
     const int screenshotIndex = args.indexOf(QStringLiteral("--screenshot"));

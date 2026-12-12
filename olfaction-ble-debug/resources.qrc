@@ -15,6 +15,10 @@
     <file>assets/icons/rail_tab_debug_idle_dark.svg</file>
     <file>assets/icons/rail_tab_debug_active_light.svg</file>
     <file>assets/icons/rail_tab_debug_active_dark.svg</file>
+    <file>assets/icons/rail_tab_dataset_idle_light.svg</file>
+    <file>assets/icons/rail_tab_dataset_idle_dark.svg</file>
+    <file>assets/icons/rail_tab_dataset_active_light.svg</file>
+    <file>assets/icons/rail_tab_dataset_active_dark.svg</file>
     <file>assets/icons/key_left_light.svg</file>
     <file>assets/icons/key_left_dark.svg</file>
     <file>assets/icons/key_right_light.svg</file>
