@@ -33,6 +33,9 @@ public:
     void connectToDevice(int index);
     void disconnectDevice();
 
+    // 往 FFE1 写一行命令（WiFi 配置等），成功返回 true
+    bool sendCommand(const QByteArray &payload);
+
 signals:
     void stateChanged(BleClient::State state, const QString &text);
     void deviceDiscovered(const QString &name, const QString &address, int rssi);
@@ -64,6 +67,7 @@ private:
     QBluetoothDeviceDiscoveryAgent *m_discovery = nullptr;
     QLowEnergyController *m_controller = nullptr;
     QLowEnergyService *m_service = nullptr;
+    QLowEnergyCharacteristic m_dataChar;
     QList<QBluetoothDeviceInfo> m_devices;
     QByteArray m_rxBuffer;
     QTimer m_scanFallback;

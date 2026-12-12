@@ -1,0 +1,844 @@
+// 单通道曲线图：QSplineSeries + 两根 QValueAxis，包成 QChartView 当普通控件用。
+// Y 轴有「自适应 / 大量程」两种模式，X 轴窗口从 1 秒起随数据增长且不丢历史点，
+// 标记竖线用场景项而不是 series（原因见 ChannelPlot.h 里的 Marker 注释）。
+#include "ChannelPlot.h"
+
+#include "ChartUtils.h"
+
+#include <QGraphicsLineItem>
+#include <QGraphicsSimpleTextItem>
+#include <QHideEvent>
+#include <QLineF>
+#include <QMouseEvent>
+#include <QtCharts/QAreaSeries>
+#include <QtCharts/QLineSeries>
+#include <QtCharts/QSplineSeries>
+#include <QtCharts/QXYSeries>
+#include <QtCharts/QValueAxis>
+#include <QFont>
+#include <QLabel>
+#include <QLinearGradient>
+#include <QMargins>
+#include <QPainter>
+#include <QPen>
+#include <QResizeEvent>
+#include <algorithm>
+#include <limits>
+
+#include "ChartTheme.h"
+
+namespace
+{
+// x 轴最少显示这么多秒。初始状态、清空曲线后都按它给量程：窗口从 1 秒起随数据增长，
+// 初始刻度就只有 1、2 两个。
+// 保留一个下限是必要的：没有它，头几个点会把窗口压成"零宽"、曲线缩成一条细线。
+// 时间原点见 ChannelPlot::kTimeOriginSec —— 窗口实际是 [原点, 原点 + kMinWindowSec]。
+constexpr double kMinWindowSec = 1.0;
+} // namespace
+
+// 组装图表：建 series、两根轴、右上角实时值胶囊；尺寸交给上层自适应布局控制
+ChannelPlot::ChannelPlot(const QString &title, const QColor &color, QWidget *parent)
+    : QChartView(parent)
+    , m_color(color)
+{
+    m_chart = new QChart();
+    m_chart->legend()->hide();
+    m_chart->setTitle(title); // 内置标题（居中），颜色由 Theme 统一给
+    // 底部留足空间，避免 X 轴刻度数字在紧凑卡片里被下边缘裁切一半
+    m_chart->setMargins(QMargins(4, 4, 12, 10));
+
+    setChart(m_chart);
+    // 曲线开抗锯齿才不毛糙；16 路同屏若嫌卡就改回 false
+    setRenderHint(QPainter::Antialiasing, true);
+    setMinimumSize(190, 110);
+    // 尺寸完全交给 MonitorWidget 的曲线区自适应布局（按可用区域反推行列与格子大小）。
+    // 不要再设 setMaximumWidth：自适应算出来的大图会被它截断，右边反而多出一块空白。
+
+    // 直线和平滑两套 series 同时存在，切换只改可见性。
+    // 直线严格按数据点连接；平滑使用 QSplineSeries，可能产生少量过冲。
+    m_lineSeries = new QLineSeries();
+    m_splineSeries = new QSplineSeries();
+    m_lineArea = new QAreaSeries(m_lineSeries);
+    m_splineArea = new QAreaSeries(m_splineSeries);
+    m_chart->addSeries(m_lineArea);
+    m_chart->addSeries(m_lineSeries);
+    m_chart->addSeries(m_splineArea);
+    m_chart->addSeries(m_splineSeries);
+    m_series = m_lineSeries;
+    m_area = m_lineArea;
+    applySeriesStyle();
+
+    m_axisX = new QValueAxis();
+    m_axisX->setRange(kTimeOriginSec, kTimeOriginSec + kMinWindowSec);
+    m_axisX->setLabelFormat(QStringLiteral("%.0fs"));
+    m_axisX->setTickCount(ChartUtils::tickCountForSpan(kMinWindowSec)); // 初始只有 1、2 两个刻度
+    m_axisX->setTitleText(QString()); // 单位省掉，横向更省空间
+
+    m_axisY = new QValueAxis();
+    m_axisY->setRange(0, 1);
+    // 小数位由 applyYLabelFormat() 按量程跨度决定（大量程下 0~65535 用 "%.2f"
+    // 会输出 65535.00 这种 8 字符标签，在窄图里吃掉半个纵轴）
+    m_axisY->setLabelFormat(QStringLiteral("%.2f"));
+    m_axisY->setTickCount(4);
+
+    QFont tickFont(QStringLiteral("Microsoft YaHei UI"));
+    tickFont.setPointSize(8);
+    m_axisX->setLabelsFont(tickFont);
+    m_axisY->setLabelsFont(tickFont);
+
+    m_chart->addAxis(m_axisX, Qt::AlignBottom);
+    m_chart->addAxis(m_axisY, Qt::AlignLeft);
+    m_lineSeries->attachAxis(m_axisX);
+    m_lineSeries->attachAxis(m_axisY);
+    m_splineSeries->attachAxis(m_axisX);
+    m_splineSeries->attachAxis(m_axisY);
+    m_lineArea->attachAxis(m_axisX);
+    m_lineArea->attachAxis(m_axisY);
+    m_splineArea->attachAxis(m_axisX);
+    m_splineArea->attachAxis(m_axisY);
+    updateSeriesVisibility();
+    applyChartStyle(); // 默认「渐变」档：网格密度 / 面积 / 线宽
+
+    // 实时值覆盖层：挂在 viewport 上才画在场景之上
+    m_valueLabel = new QLabel(QStringLiteral("--"), viewport());
+    // 值标签只做显示，别把图表的鼠标事件吃掉
+    m_valueLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_valueLabel->raise();
+
+    // 悬停读数：要收没有按键的移动事件，view 和 viewport 都得开跟踪
+    setMouseTracking(true);
+    if (viewport())
+        viewport()->setMouseTracking(true);
+
+    applyTheme();
+}
+
+void ChannelPlot::appendPoint(double x, double y)
+{
+    if (!qIsFinite(y))
+        return; // 坏值不落曲线：一旦进序列，rescale 的 min/max 会被带成 NaN
+
+    // X 轴窗口有限时，m_raw 只保留“窗口 + 2% 余量”；更早的点在这里丢掉，
+    // 以控制内存和抽稀扫描成本。CSV 由 CsvRecorder 独立写，不受影响。
+    if (m_maxWindowSec > 0.0)
+        pruneRawToWindow(x);
+
+    // 送进 Qt Charts 的只是 m_raw 抽稀后的包络。
+    // 为什么必须抽稀：实测 11 张图 / 25 万点，Qt Charts 重绘一次要 ~1.9 秒，
+    // 窗口一拉就开始"卡的要死"。抽稀到"每像素 2 个点"后重绘降到几十毫秒，
+    // 而画面（含尖峰）肉眼看不出差别。
+    m_raw.append(QPointF(x, y));
+    setValueText(true, y);
+
+    const int limit = displayPointLimit();
+    if (m_raw.size() <= limit) {
+        // 还没到上限：直接追加，最省
+        activeSeries()->append(x, y);
+    } else {
+        // 已超上限：**先追加，让曲线右端立刻长出来**，再按批重排。
+        // 为什么不能每帧都整条 replace()：实测那样单帧要 ~28ms（11 通道合计），
+        // 长跑时界面就是在等这个。改成"攒够 1/4 上限再重排一次"以后，
+        // 重排从每帧一次降到每 ~125 帧一次，单帧成本掉到亚毫秒；
+        // 代价是抽稀网格最多滞后 1/4 个上限的跨度 —— 肉眼看不出来。
+        activeSeries()->append(x, y);
+        const int batch = qMax(50, limit / 4);
+        if (m_raw.size() - m_rawAtLastRebuild >= batch)
+            rebuildDisplaySeries();
+    }
+
+    rescale();
+}
+
+// 整批设点：一次性换掉整条曲线，只重算一次量程（回放长文件的关键，
+// 逐点 appendPoint 会因为每点一次的全量 points() 拷贝退化成 O(n²)）
+void ChannelPlot::setPoints(const QVector<QPointF> &points)
+{
+    if (points.isEmpty()) {
+        clearData();
+        return;
+    }
+
+    // 坏值不落曲线：一旦进序列，rescale 的 min/max 会被带成 NaN（与 appendPoint 同口径）
+    m_raw.clear();
+    m_raw.reserve(points.size());
+    for (const QPointF &p : points) {
+        if (qIsFinite(p.x()) && qIsFinite(p.y()))
+            m_raw.append(p);
+    }
+    if (m_raw.isEmpty()) {
+        clearData();
+        return;
+    }
+
+    setValueText(true, m_raw.last().y());
+    rebuildDisplaySeries();
+    rescale();
+}
+
+// 送进 Qt Charts 的点数上限：按当前绘图区宽度算，每像素 2 个点。
+// 一个像素就那么宽，再多画也分辨不出来，纯属让 QPainter 白干。
+int ChannelPlot::displayPointLimit() const
+{
+
+    const int w = viewport() ? viewport()->width() : width();
+    return qBound(500, w * 2, 8000);
+}
+
+// 用 m_raw 重排一次"要画哪些点"，写进当前可见的那条 series。
+// 另一条（直线/平滑里没在用的那条）直接清空 —— 切过去时 setSmooth() 会按需重建，
+// 白白养两条几万点的线既费内存又费 append。
+void ChannelPlot::rebuildDisplaySeries()
+{
+    if (m_raw.isEmpty())
+        return;
+    const int limit = displayPointLimit();
+    m_lastLimit = limit;
+    activeSeries()->replace(ChartUtils::decimateMinMax(m_raw, limit));
+    inactiveSeries()->clear();
+    m_rawAtLastRebuild = m_raw.size();
+}
+
+// 方案 B：窗口有限时丢弃窗口外的原始点，控制 m_raw 内存和抽稀扫描成本。
+// 按“窗口 + 2% 余量”批量裁剪，避免每个采样点都 remove(0, n) 搬一次数组；
+// 保留窗口左边界前的一个锚点，折线跨左边界时不会断。
+// ⚠️ 只动图表自己的 m_raw，CSV 行在 CsvRecorder 里由 Poller 的 values 直接写，
+// 不经过这里，所以 CSV/文件回放仍然是完整的。
+void ChannelPlot::pruneRawToWindow(double xLast, bool force)
+{
+    if (m_maxWindowSec <= 0.0 || m_raw.size() < 2)
+        return;
+
+    const double keepFrom = xLast - m_maxWindowSec;
+    const double margin = qMax(5.0, m_maxWindowSec * 0.02);
+    if (!force && m_raw.first().x() >= keepFrom - margin)
+        return;
+
+    int drop = 0;
+    while (drop < m_raw.size() && m_raw.at(drop).x() < keepFrom)
+        ++drop;
+    if (drop <= 1)
+        return;
+
+    --drop; // 留一个窗口左边界之前的锚点
+    m_raw.remove(0, drop);
+    m_rawAtLastRebuild = qMax(0, m_rawAtLastRebuild - drop);
+    rebuildDisplaySeries();
+}
+
+QXYSeries *ChannelPlot::inactiveSeries() const
+{
+    return m_smooth ? static_cast<QXYSeries *>(m_lineSeries)
+                    : static_cast<QXYSeries *>(m_splineSeries);
+}
+
+// 设定 x 轴左端的下界（回放页用 0，实时页不设）。已有数据时立刻按新下界重算
+void ChannelPlot::setXAxisFloor(double floorSec)
+{
+    m_xFloorSec = floorSec;
+    if (activeSeries()->count() > 0)
+        rescale();
+}
+
+// 设定 X 轴最大显示窗口（秒）。<= 0 = 不限；已有数据时立刻按新窗口重算量程。
+// 只改坐标轴范围，m_raw 里的全部历史点不受影响。
+void ChannelPlot::setMaxWindowSec(double sec)
+{
+    const double next = sec > 0.0 ? sec : 0.0;
+    if (m_maxWindowSec == next)
+        return;
+    m_maxWindowSec = next;
+    // 切到有限窗口时立即按新窗口裁一次；切回不限窗口不会恢复已丢的点（方案 B 的约定）。
+    if (m_maxWindowSec > 0.0 && !m_raw.isEmpty())
+        pruneRawToWindow(m_raw.last().x(), true);
+    if (activeSeries()->count() > 0)
+        rescale();
+}
+
+// 加一条标记竖线：建好场景项后立刻按当前几何摆好
+void ChannelPlot::addMarker(double x, const QString &label)
+{
+    if (!qIsFinite(x) || !m_chart || !m_chart->scene())
+        return;
+
+    auto *item = new QGraphicsLineItem();
+    item->setZValue(10); // 压在曲线之上
+    item->setAcceptedMouseButtons(Qt::NoButton);
+    m_chart->scene()->addItem(item);
+
+    QGraphicsSimpleTextItem *text = nullptr;
+    if (!label.isEmpty()) {
+        text = new QGraphicsSimpleTextItem(label);
+        text->setZValue(11);
+        text->setAcceptedMouseButtons(Qt::NoButton);
+        QFont f;
+        f.setPointSizeF(8.0);
+        f.setBold(true);
+        text->setFont(f);
+        m_chart->scene()->addItem(text);
+    }
+
+    m_markers.append(Marker{x, item, text});
+    applyMarkerStyle();
+    syncMarkers();
+}
+
+// 删除全部标记线的场景项并清空记录
+void ChannelPlot::clearMarkers()
+{
+    for (const Marker &m : m_markers) {
+        if (m_chart && m_chart->scene()) {
+            m_chart->scene()->removeItem(m.item);
+            if (m.text)
+                m_chart->scene()->removeItem(m.text);
+        }
+        delete m.item;
+        delete m.text;
+    }
+    m_markers.clear();
+}
+
+// 标记线样式：主题色细虚线；文字也用同一标记色
+void ChannelPlot::applyMarkerStyle()
+{
+    const QColor color = ChartTheme::current().mark; // 与「标记位置」按钮同色
+    QPen pen(color);
+    pen.setWidthF(1.4);
+    pen.setStyle(Qt::DashLine);
+    for (const Marker &m : m_markers) {
+        m.item->setPen(pen);
+        if (m.text)
+            m.text->setBrush(QBrush(color));
+    }
+}
+
+// 轴量程/绘图区尺寸每帧都可能变，标记线要按新几何重算两个端点。
+// 滚出可视窗的标记**只隐藏、不删除**：X 轴最大窗口是可调的，用户把窗口调大后
+// 之前滑出去的标记应该能重新出现；标记本身很轻，没必要为了省几个场景项把它删掉。
+void ChannelPlot::syncMarkers()
+{
+    if (m_markers.isEmpty() || !m_chart)
+        return;
+
+    const double xMin = m_axisX->min();
+    const double xMax = m_axisX->max();
+    const double y0 = m_axisY->min();
+    const double y1 = m_axisY->max();
+
+    for (Marker &m : m_markers) {
+        const bool visible = (m.x >= xMin && m.x <= xMax);
+        m.item->setVisible(visible);
+        if (m.text)
+            m.text->setVisible(visible);
+        if (!visible)
+            continue;
+        // 值坐标 -> 场景坐标。必须指定系列：只有它同时挂在 x/y 两根轴上
+        const QPointF top = m_chart->mapToPosition(QPointF(m.x, y1), m_series);
+        m.item->setLine(QLineF(m_chart->mapToPosition(QPointF(m.x, y0), m_series), top));
+        if (m.text) {
+            // 文字贴在竖线顶端右侧；靠近右边界时向左收，避免被裁掉
+            const qreal textW = m.text->boundingRect().width();
+            qreal textX = top.x() + 3.0;
+            const qreal maxX = m_chart->plotArea().right() - textW - 2.0;
+            if (textX > maxX)
+                textX = qMax(m_chart->plotArea().left() + 2.0, maxX);
+            m.text->setPos(textX, m_chart->plotArea().top() + 2.0);
+        }
+    }
+}
+
+// 清空曲线与标记线，X 轴回到最小窗口、Y 轴回到当前模式的应有位置
+void ChannelPlot::clearData()
+{
+    clearMarkers();
+    hideHover();
+    m_lineSeries->clear();
+    m_splineSeries->clear();
+    m_raw.clear();
+    m_lastLimit = 0;
+    m_rawAtLastRebuild = 0;
+    m_axisX->setRange(kTimeOriginSec, kTimeOriginSec + kMinWindowSec);
+    // 刻度数也要回到"小窗口"那一档，否则清空后范围缩回 1~2 秒、刻度数还留着
+    // 采集时的 5 格，又会变成 1/1/2/2/2
+    const int ticks = xTickCount(kMinWindowSec);
+    if (m_axisX->tickCount() != ticks)
+        m_axisX->setTickCount(ticks);
+    // 大量程模式下清空后仍钉在满量程上，别退回 0~1（否则每清一次 Y 轴就"跳"一下）
+    resetYRange();
+    setValueText(false, 0.0);
+
+    // ⚠️ 必须显式刷新一次。
+    // 实测（2026-09-29）：`m_series->clear()` + 紧接着改轴范围之后，Qt Charts
+    // **只会重绘坐标轴那块，series 的图形项留在 scene 里不刷新** ——
+    // 现象就是"点了清空曲线，数据已经清了（series->count() 确实是 0），
+    // 但画面上旧曲线还在"，暂停采集时尤其明显（没有新数据帮忙触发重绘）。
+    // 逐个 update 到 scene 再刷视口，才把这块脏区域标出来。
+    m_chart->update();
+    if (m_chart->scene())
+        m_chart->scene()->update();
+    viewport()->update();
+}
+
+// 主题变化：坐标轴与背景交给 Theme，再重刷曲线、标记线、值标签三处用色
+void ChannelPlot::applyTheme()
+{
+    ChartTheme::applyToChart(m_chart, m_axisX, m_axisY);
+    applySeriesStyle();
+    applyMarkerStyle();
+    applyValueStyle();
+}
+
+// 尺寸变化：值标签重新贴到右上角，标记线端点按新几何重算
+void ChannelPlot::resizeEvent(QResizeEvent *event)
+{
+    QChartView::resizeEvent(event);
+    placeValueLabel();
+    syncMarkers(); // 绘图区大小变了，标记线端点要按新几何重算
+    // 高度变了，Y 网格条数要按新高度重算（小图不至于把刻度标签挤在一起）
+    applyChartStyle();
+
+    // 图变宽了就能多画一些点。上限变化超过 25% 才重排一次 ——
+    // 否则拖窗口边缘时会一路重算，反而卡。
+    const int limit = displayPointLimit();
+    if (m_raw.size() > limit && m_lastLimit > 0
+        && (limit > m_lastLimit * 5 / 4 || limit < m_lastLimit * 4 / 5)) {
+        rebuildDisplaySeries();
+        update();
+    }
+}
+
+// 曲线笔样式：通道色、宽度随图表风格、圆头圆角连接
+void ChannelPlot::applySeriesStyle()
+{
+    if (!m_lineSeries || !m_splineSeries)
+        return;
+    const double width = m_style == ChartStyle::Minimal   ? 1.6
+                         : m_style == ChartStyle::Dense   ? 1.4
+                                                          : 1.8;
+    QPen pen(m_color);
+    pen.setWidthF(width);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    m_lineSeries->setPen(pen);
+    m_splineSeries->setPen(pen);
+}
+
+QXYSeries *ChannelPlot::activeSeries() const
+{
+    return m_smooth ? static_cast<QXYSeries *>(m_splineSeries)
+                    : static_cast<QXYSeries *>(m_lineSeries);
+}
+
+QAreaSeries *ChannelPlot::activeArea() const
+{
+    return m_smooth ? m_splineArea : m_lineArea;
+}
+
+void ChannelPlot::updateSeriesVisibility()
+{
+    const bool smooth = m_smooth;
+    m_lineSeries->setVisible(!smooth);
+    m_splineSeries->setVisible(smooth);
+    m_lineArea->setVisible(!smooth && m_style == ChartStyle::Gradient);
+    m_splineArea->setVisible(smooth && m_style == ChartStyle::Gradient);
+    m_series = activeSeries();
+    m_area = activeArea();
+}
+
+void ChannelPlot::setSmooth(bool smooth)
+{
+    if (m_smooth == smooth)
+        return;
+    m_smooth = smooth;
+    updateSeriesVisibility();
+    applySeriesStyle();
+    applyChartStyle();
+    // 刚切过来的那条是空的（抽稀只喂当前可见的那条）→ 按当前宽度重建一次
+    if (activeSeries()->count() == 0 && !m_raw.isEmpty())
+        rebuildDisplaySeries();
+    if (activeSeries()->count() == 0)
+        resetYRange();
+    else
+        rescale();
+    update();
+}
+
+// 切换图表风格：网格密度、面积填充、曲线粗细三处一起换，立即生效
+void ChannelPlot::setChartStyle(ChartStyle style)
+{
+    if (m_style == style)
+        return;
+    m_style = style;
+    applyChartStyle();
+    applySeriesStyle();
+    // x 轴刻度数也跟风格走（密集多两格），有数据就按新档位重算一次
+    if (m_series && m_series->count() > 0)
+        rescale();
+    else
+        m_axisX->setTickCount(xTickCount(kMinWindowSec));
+}
+
+// 把当前风格刷到图上。颜色仍然归 applyTheme 管，这里只管"怎么用"。
+void ChannelPlot::applyChartStyle()
+{
+    if (!m_chart)
+        return;
+
+    // ---- Y 轴网格线数量：极简 4 / 渐变 5 / 密集 7 ----
+    // 比原来各多一两条：浅色主题下白底面积太大，网格太稀会显得"空得刺眼"。
+    // 上限按图表高度兜一下：小图只有一百多像素高，格子太密标签会挤在一起。
+    int yTicks = m_style == ChartStyle::Minimal   ? 4
+                 : m_style == ChartStyle::Dense   ? 7
+                                                  : 5;
+    const int plotHeight = m_chart->plotArea().height();
+    if (plotHeight > 0)
+        yTicks = qMin(yTicks, qMax(3, int(plotHeight / 22)));
+    if (m_axisY && m_axisY->tickCount() != yTicks)
+        m_axisY->setTickCount(yTicks);
+
+    // ---- 竖向网格线：「密集」「渐变」两档开，极简保持干净 ----
+    if (m_axisX)
+        m_axisX->setGridLineVisible(m_style != ChartStyle::Minimal);
+
+    // ---- 曲线下方的渐变面积：只有「渐变」档显示 ----
+    if (!m_lineArea || !m_splineArea)
+        return;
+    const bool wantArea = (m_style == ChartStyle::Gradient);
+    if (!wantArea) {
+        m_lineArea->setVisible(false);
+        m_splineArea->setVisible(false);
+        return;
+    }
+
+    QLinearGradient grad(0.0, 0.0, 0.0, 1.0);
+    grad.setCoordinateMode(QGradient::ObjectBoundingMode);
+    QColor top = m_color;
+    top.setAlphaF(0.30);
+    QColor bottom = m_color;
+    bottom.setAlphaF(0.0);
+    grad.setColorAt(0.0, top);
+    grad.setColorAt(1.0, bottom);
+
+    QColor glow = m_color;
+    glow.setAlpha(70);
+    QPen glowPen(glow);
+    glowPen.setWidthF(5.0);
+    glowPen.setCapStyle(Qt::RoundCap);
+    glowPen.setJoinStyle(Qt::RoundJoin);
+
+    for (QAreaSeries *area : {m_lineArea, m_splineArea}) {
+        area->setBrush(QBrush(grad));
+        area->setPen(glowPen);
+    }
+
+    m_lineArea->setVisible(!m_smooth);
+    m_splineArea->setVisible(m_smooth);
+    m_area = activeArea();
+}
+
+// x 轴刻度数：基础档位（按每秒一格）再按风格加减
+int ChannelPlot::xTickCount(double span) const
+{
+    const int base = ChartUtils::tickCountForSpan(span);
+    if (m_style == ChartStyle::Dense)
+        return qMin(9, base + 2); // 密集：多两格，方便对齐时间
+    if (m_style == ChartStyle::Minimal)
+        return qMax(2, base - 1); // 极简：少一格，画面更空
+    return base;
+}
+
+// 右上角实时值标签的字体与配色
+void ChannelPlot::applyValueStyle()
+{
+    if (!m_valueLabel)
+        return;
+    QFont valueFont(QStringLiteral("Microsoft YaHei UI"));
+    valueFont.setPointSize(10);
+    valueFont.setBold(true);
+    m_valueLabel->setFont(valueFont);
+    // 曲线同色实心胶囊 + 白字：深浅色主题下对比度都够，且一眼能对上哪条线
+    m_valueLabel->setStyleSheet(
+        QStringLiteral("QLabel { color:#FFFFFF; background:%1; border-radius:7px;"
+                       " padding:1px 8px; }")
+            .arg(m_color.name()));
+    placeValueLabel();
+}
+
+// 更新实时值文本：无效值显示 "--"
+void ChannelPlot::setValueText(bool valid, double y)
+{
+    if (!m_valueLabel)
+        return;
+    m_valueLabel->setText(valid ? ChartUtils::formatValue(y) : QStringLiteral("--"));
+    placeValueLabel();
+}
+
+// 右上角数值胶囊的显隐（回放页关掉它，见头文件说明）
+void ChannelPlot::setValueLabelVisible(bool visible)
+{
+    m_valueVisible = visible;
+    if (m_valueLabel)
+        m_valueLabel->setVisible(visible);
+}
+
+// 值标签贴视口右上角：必须先 adjustSize 拿到实际宽度，否则位置会偏
+void ChannelPlot::placeValueLabel()
+{
+    if (!m_valueLabel)
+        return;
+    if (!m_valueVisible)
+        return; // 隐藏着就别白算位置了
+    m_valueLabel->adjustSize();
+    m_valueLabel->move(std::max(0, viewport()->width() - m_valueLabel->width() - 8), 4);
+}
+
+// 切换 Y 轴模式（立即生效）
+void ChannelPlot::setYAxisMode(YAxisMode mode)
+{
+    if (m_yAxisMode == mode)
+        return;
+    m_yAxisMode = mode;
+    // 有数据就按新模式重算；还没数据（rescale 会直接返回）也得把轴摆对，
+    // 否则未采集时点这个按钮，界面上看不出任何变化
+    if (activeSeries()->count() == 0)
+        resetYRange();
+    else
+        rescale();
+}
+
+// 记录大量程模式要用的固定 Y 范围；只有当前恰好是大量程模式才立刻应用
+void ChannelPlot::setFullScaleRange(double yMin, double yMax)
+{
+    if (yMax <= yMin)
+        return; // 上层给反了/给空了就当没调，别把轴搞坏
+    m_fullScaleMin = yMin;
+    m_fullScaleMax = yMax;
+    if (m_yAxisMode != YAxisMode::FullScale)
+        return;
+    if (activeSeries()->count() == 0)
+        resetYRange();
+    else
+        rescale();
+}
+
+// 没有数据点时，把 Y 轴摆到当前模式的应有位置（自适应 0~1 / 大量程满量程）
+void ChannelPlot::resetYRange()
+{
+    if (m_yAxisMode == YAxisMode::FullScale) {
+        m_yMin = m_fullScaleMin;
+        m_yMax = m_fullScaleMax;
+    } else {
+        m_yMin = 0.0;
+        m_yMax = 1.0;
+    }
+    m_axisY->setRange(m_yMin, m_yMax);
+    applyYLabelFormat();
+}
+
+void ChannelPlot::setForceIntegerY(bool forceInt)
+{
+    m_forceIntegerY = forceInt;
+    applyYLabelFormat();
+}
+
+// 按 Y 量程跨度选小数位。原来的固定 "%.2f" 在大量程下会输出 65535.00 这种长标签，
+// 小图（190px 宽）里纵轴标签一长，绘图区就被挤掉一大块。这里只在量程很大时收窄。
+void ChannelPlot::applyYLabelFormat()
+{
+    if (m_forceIntegerY) {
+        if (m_axisY->labelFormat() != QStringLiteral("%.0f"))
+            m_axisY->setLabelFormat(QStringLiteral("%.0f"));
+        return;
+    }
+    const double span = qAbs(m_axisY->max() - m_axisY->min());
+    QString fmt;
+    if (span >= 1000.0)
+        fmt = QStringLiteral("%.0f");
+    else if (span >= 100.0)
+        fmt = QStringLiteral("%.1f");
+    else
+        fmt = QStringLiteral("%.2f"); // 小量程沿用原样，不改既有观感
+    if (m_axisY->labelFormat() != fmt)
+        m_axisY->setLabelFormat(fmt);
+}
+
+// 按当前模式重算 X/Y 量程并同步标记线。每追加一个点都会走这里，是热路径：能省的都别做
+void ChannelPlot::rescale()
+{
+    if (activeSeries()->count() == 0)
+        return;
+
+    // points() 是全量拷贝：点不丢，长跑时这里就是主要开销
+    const QList<QPointF> points = activeSeries()->points();
+
+    if (m_yAxisMode == YAxisMode::FullScale) {
+        // 大量程：Y 轴钉在通道数据类型的满量程上，不随数据缩放 ——
+        // 曲线高度直接读作"占满量程多少"，各通道之间也能直接比高低。
+        m_yMin = m_fullScaleMin;
+        m_yMax = m_fullScaleMax;
+        if (m_axisY->min() != m_yMin || m_axisY->max() != m_yMax)
+            m_axisY->setRange(m_yMin, m_yMax); // 每帧都调会白重绘，先比一下
+    } else {
+        double yMin = std::numeric_limits<double>::max();
+        double yMax = std::numeric_limits<double>::lowest();
+        for (const QPointF &p : points) {
+            if (!qIsFinite(p.y()))
+                continue; // 坏点不计入量程，否则会把轴范围带成 NaN
+            yMin = std::min(yMin, double(p.y()));
+            yMax = std::max(yMax, double(p.y()));
+        }
+        if (yMin > yMax) // 窗口里全是坏点
+            return;
+
+        if (qFuzzyCompare(yMin, yMax)) {
+            yMin -= 1.0;
+            yMax += 1.0;
+        } else {
+            const double margin = (yMax - yMin) * 0.15; // 上下留白，波峰波谷不贴着边框
+            yMin -= margin;
+            yMax += margin;
+        }
+
+        m_yMin = yMin;
+        m_yMax = yMax;
+        m_axisY->setRange(yMin, yMax);
+    }
+    applyYLabelFormat();
+
+    // ---- x 轴（两种模式共用）----
+    // 窗口下限：清空后重新攒数据时量程从 kMinWindowSec 起长，前几个点不会把
+    // x 轴压成 1 秒宽（曲线缩成一条细线，像坏了一样）；数据攒够后自然滚动。
+    const double xFirst = points.first().x();
+    const double xLast = points.last().x();
+    const double span = qMax(0.0, xLast - xFirst);
+
+    // X 轴最大窗口：win > 0 时只显示最近 win 秒，窗口随最新点向左滑。
+    // 不足 kMinWindowSec 的配置按 kMinWindowSec 算，否则轴会窄到看不见刻度。
+    // 数据还没超过窗口时不裁剪 —— 前几秒仍然从第一帧开始铺，不会无故留白。
+    const double win = m_maxWindowSec > 0.0 ? qMax(m_maxWindowSec, kMinWindowSec) : 0.0;
+
+    double xLo = 0.0;
+    double xHi = 0.0;
+    if (span < kMinWindowSec) {
+        // 初始/刚清空：固定 [第一帧, 第一帧 + kMinWindowSec]，与旧行为一致
+        const double pad = kMinWindowSec * 0.02;
+        xLo = xFirst - pad;
+        xHi = xFirst + kMinWindowSec + pad;
+    } else if (win > 0.0 && span > win) {
+        // 滑窗：右端留 2% 余量，左端 = 右端 - win，总宽度严格不超过 win
+        const double pad = win * 0.02;
+        xHi = xLast + pad;
+        xLo = xHi - win;
+    } else {
+        // 不限窗口 / 数据还没填满窗口：左右各留 2%，与旧行为一致
+        const double pad = span * 0.02;
+        xLo = xFirst - pad;
+        xHi = xLast + pad;
+    }
+    xLo = std::max(m_xFloorSec, xLo);
+    m_axisX->setRange(xLo, xHi);
+
+    // 刻度数跟着窗口长度走 —— 不然窗口只有 1~2 秒时，5 格会给出 1/1/2/2/2
+    const int ticks = xTickCount(xHi - xLo);
+    if (m_axisX->tickCount() != ticks)
+        m_axisX->setTickCount(ticks);
+
+    syncMarkers(); // 量程定下来了，标记线跟着拉满上下边界
+}
+
+// ---- 悬停读数 ----
+
+void ChannelPlot::hideHover()
+{
+    if (!m_hoverVisible)
+        return;
+    m_hoverVisible = false;
+    update();
+}
+
+void ChannelPlot::leaveEvent(QEvent *event)
+{
+    hideHover();
+    QChartView::leaveEvent(event);
+}
+
+void ChannelPlot::hideEvent(QHideEvent *event)
+{
+    hideHover();
+    QChartView::hideEvent(event);
+}
+
+// 鼠标在图上移动：算这条线在光标时间处的纵向位置（相邻两点线性插值），
+// 10 px 以内算命中；命中的是离光标最近的那个**真实采样点**。
+void ChannelPlot::mouseMoveEvent(QMouseEvent *event)
+{
+    QChartView::mouseMoveEvent(event);
+
+    if (!m_chart || !m_series || m_raw.isEmpty()) {
+        hideHover();
+        return;
+    }
+
+    const QPointF cursor = event->position();
+    const QPointF scenePos = mapToScene(cursor.toPoint());
+    if (!m_chart->plotArea().contains(scenePos)) {
+        hideHover();
+        return;
+    }
+
+    const double xValue = m_chart->mapToValue(scenePos).x();
+
+    auto it = std::lower_bound(m_raw.cbegin(), m_raw.cend(), xValue,
+                               [](const QPointF &p, double v) { return p.x() < v; });
+    int idx = int(it - m_raw.cbegin());
+    if (idx >= m_raw.size())
+        idx = m_raw.size() - 1;
+
+    double yAt = m_raw.at(idx).y();
+    if (idx > 0 && xValue < m_raw.at(idx).x()) {
+        const QPointF &a = m_raw.at(idx - 1);
+        const QPointF &b = m_raw.at(idx);
+        const double span = b.x() - a.x();
+        if (span > 0.0)
+            yAt = a.y() + (b.y() - a.y()) * ((xValue - a.x()) / span);
+    }
+
+    const QPointF linePos = m_chart->mapToPosition(QPointF(xValue, yAt), m_series);
+    if (qAbs(linePos.y() - scenePos.y()) > 10.0) {
+        hideHover();
+        return;
+    }
+
+    int nearest = idx;
+    if (idx > 0 && qAbs(m_raw.at(idx - 1).x() - xValue) <= qAbs(m_raw.at(idx).x() - xValue))
+        nearest = idx - 1;
+
+    m_hoverPoint = m_raw.at(nearest);
+    m_hoverPixel = cursor.toPoint();
+    m_hoverVisible = true;
+    update();
+}
+
+// 场景画完后再叠一层：采样点高亮 + 读数气泡（样式与合图共用 ChartUtils）
+void ChannelPlot::paintEvent(QPaintEvent *event)
+{
+    QChartView::paintEvent(event);
+
+    if (!m_hoverVisible || !m_chart || !m_series || !viewport())
+        return;
+
+    const ChartTheme::Colors c = ChartTheme::current();
+    QPainter p(viewport());
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QPointF dot = m_chart->mapToPosition(m_hoverPoint, m_series);
+    p.setPen(QPen(c.panel, 2.0));
+    p.setBrush(m_color);
+    p.drawEllipse(dot, 4.5, 4.5);
+
+    ChartUtils::paintHoverBubble(p, m_hoverPixel, viewport()->size(),
+                                 m_chart->title(), m_color,
+                                 QStringLiteral("%1    t=%2 s")
+                                     .arg(ChartUtils::formatValue(m_hoverPoint.y()),
+                                          QString::number(m_hoverPoint.x(), 'f', 1)),
+                                 c);
+}

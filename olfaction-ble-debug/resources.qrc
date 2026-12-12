@@ -3,17 +3,25 @@
     <file>assets/app_icon.png</file>
     <file>assets/icons/sun.png</file>
     <file>assets/icons/moon.png</file>
+    <file>assets/icons/rail_tab_wifi_idle_light.svg</file>
+    <file>assets/icons/rail_tab_wifi_idle_dark.svg</file>
+    <file>assets/icons/rail_tab_wifi_active_light.svg</file>
+    <file>assets/icons/rail_tab_wifi_active_dark.svg</file>
+    <file>assets/icons/rail_tab_monitor_idle_light.svg</file>
+    <file>assets/icons/rail_tab_monitor_idle_dark.svg</file>
+    <file>assets/icons/rail_tab_monitor_active_light.svg</file>
+    <file>assets/icons/rail_tab_monitor_active_dark.svg</file>
     <file>assets/icons/rail_tab_debug_idle_light.svg</file>
     <file>assets/icons/rail_tab_debug_idle_dark.svg</file>
     <file>assets/icons/rail_tab_debug_active_light.svg</file>
     <file>assets/icons/rail_tab_debug_active_dark.svg</file>
-    <file>assets/icons/rail_scan_light.svg</file>
-    <file>assets/icons/rail_scan_dark.svg</file>
-    <file>assets/icons/rail_link_light.svg</file>
-    <file>assets/icons/rail_link_dark.svg</file>
-    <file>assets/icons/rail_disconnect_light.svg</file>
-    <file>assets/icons/rail_disconnect_dark.svg</file>
-    <file>assets/icons/rail_clear_light.svg</file>
-    <file>assets/icons/rail_clear_dark.svg</file>
+    <file>assets/icons/key_left_light.svg</file>
+    <file>assets/icons/key_left_dark.svg</file>
+    <file>assets/icons/key_right_light.svg</file>
+    <file>assets/icons/key_right_dark.svg</file>
+    <file>assets/icons/key_ok_light.svg</file>
+    <file>assets/icons/key_ok_dark.svg</file>
+    <file>assets/icons/key_back_light.svg</file>
+    <file>assets/icons/key_back_dark.svg</file>
   </qresource>
 </RCC>

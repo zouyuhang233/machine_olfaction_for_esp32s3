@@ -1,26 +1,32 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QIcon>
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QPixmap>
+#include <QPoint>
 
+#include "MonitorPage.h"
+#include "WiFiPage.h"
 #include "BleClient.h"
 #include "SerialClient.h"
 
 class QComboBox;
+class QEvent;
 class QFrame;
 class QGraphicsDropShadowEffect;
-class QGraphicsOpacityEffect;
+class QGridLayout;
 class QHBoxLayout;
 class QLabel;
+class QLineEdit;
+class WiFiPage;
 class QPushButton;
 class QPlainTextEdit;
 class QProgressBar;
 class QPropertyAnimation;
 class QResizeEvent;
 class QShowEvent;
-class QSplitter;
 class QStackedWidget;
 class QTimer;
 class QVariantAnimation;
@@ -35,6 +41,7 @@ public:
     ~MainWindow() override;
     void autoScanAndConnect();
     void showDemoSnapshot();
+    void feedDemoStream(int count);
     void showSerialDemoSnapshot();
     void autoConnectSerial(const QString &portName, qint32 baudRate);
 
@@ -45,9 +52,11 @@ public slots:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void toggleTheme();
+    void onWifiApply(const QString &ssid, const QString &pass);
     void startScan();
     void connectOrDisconnect();
     void onDeviceDiscovered(const QString &name, const QString &address, int rssi);
@@ -68,7 +77,7 @@ private:
 
     void buildUi();
     void applyTheme();
-    void appendLog(const QString &message);
+    void appendLog(const QString &message, bool notify = true);
     void switchConnectionMode(ConnectionMode mode);
     void updateConnectionUi(const QString &text, bool connected, bool busy,
                             bool scanning, bool error);
@@ -81,6 +90,15 @@ private:
     static double computeUiScale(int width, int height);
     void applyScaleMetrics();
     void syncSidebarSizes(bool animate);
+    void setWifiControlsEnabled(bool enabled);
+    void updateWifiStatus(const QJsonObject &object);
+    void requestWifiStatus();
+    bool sendDeviceCommand(const QJsonObject &command);
+    void setControlButtonsEnabled(bool enabled);
+    void updateKeypadGeometry();
+    void updateLogTickerText();
+    void updateLogTickerVisibility();
+    void applySidebarWidth(int width, bool adjustContent = true);
 
     // 左侧面板折叠 / 展开
     void animateSidebar(bool collapse, bool animate = true, bool persist = true);
@@ -111,16 +129,40 @@ private:
     QString m_statusBaseColor;
     QLabel *m_bleDeviceCountLabel = nullptr;
     QPlainTextEdit *m_logView = nullptr;
-    QPushButton *m_rawJsonToggle = nullptr;
-    QPushButton *m_autoScrollToggle = nullptr;
     QProgressBar *m_scanProgress = nullptr;
     QProgressBar *m_serialProgress = nullptr;
     QStackedWidget *m_connectionStack = nullptr;
     QStackedWidget *m_detailStack = nullptr;
-    QSplitter *m_contentSplitter = nullptr;
     QLabel *m_footerNote = nullptr;
+
+    // 底部临时日志提示（只在非调试页显示，5 秒后自动隐藏）
+    QFrame *m_logTicker = nullptr;
+    QLabel *m_logTickerLabel = nullptr;
+    QTimer *m_logTickerTimer = nullptr;
+    QString m_lastLogLine;
+
+    // WiFi 配置页（页签 index 2）
+    WiFiPage *m_wifiPage = nullptr;
+    bool m_wifiUnlocked = false;
+    bool m_wifiSsidFilled = false;
     QLabel *m_serialDetailPort = nullptr;
     QLabel *m_serialDetailBaud = nullptr;
+
+    // 调试页右下角毛玻璃按键浮窗
+    QFrame *m_keypadOverlay = nullptr;
+    QGridLayout *m_keypadLayout = nullptr;
+    QList<QPushButton *> m_controlButtons;
+    QPoint m_keypadPressGlobalPos;
+    QPoint m_keypadDragStartPos;
+    bool m_keypadDragging = false;
+    double m_keypadRatioX = 1.0;
+    double m_keypadRatioY = 1.0;
+
+    // 连接统计：纯文字显示连接时长 / 接收帧数
+    QLabel *m_statsLabel = nullptr;
+    QElapsedTimer m_connTimer;
+    quint64 m_frameCount = 0;
+    bool m_statsArmed = false;
     ConnectionMode m_connectionMode = ConnectionMode::Ble;
     bool m_dark = false;
     bool m_autoConnect = false;
@@ -129,7 +171,9 @@ private:
 
     // 布局与可缩放控件
     QWidget *m_root = nullptr;
+    QWidget *m_contentRow = nullptr;
     QWidget *m_connectionCard = nullptr;
+    QFrame *m_sidebarDivider = nullptr;
     QWidget *m_connectionContent = nullptr;
     QWidget *m_rightPanel = nullptr;
     QLabel *m_logo = nullptr;
@@ -150,11 +194,9 @@ private:
     QVBoxLayout *m_tabRailLayout = nullptr;
     QList<QPushButton *> m_tabButtons;
     QPushButton *m_railDebugTab = nullptr;
-    QPushButton *m_railScan = nullptr;
-    QPushButton *m_railConnect = nullptr;
-    QPushButton *m_railClear = nullptr;
     QStackedWidget *m_pageStack = nullptr;
-    QGraphicsOpacityEffect *m_sidebarOpacity = nullptr;
+    MonitorPage *m_monitorPage = nullptr;
+    SensorHistory m_history;
     QVariantAnimation *m_sidebarAnim = nullptr;
     bool m_sidebarCollapsed = false;
     bool m_animatingSidebar = false;

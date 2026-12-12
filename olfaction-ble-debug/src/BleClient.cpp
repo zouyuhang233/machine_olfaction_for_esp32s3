@@ -90,6 +90,31 @@ void BleClient::connectToDevice(int index)
     m_controller->connectToDevice();
 }
 
+
+bool BleClient::sendCommand(const QByteArray &payload)
+{
+    if (!m_service || !m_dataChar.isValid()) {
+        emit logMessage(QStringLiteral("BLE 未就绪，命令没有发出去"));
+        return false;
+    }
+    if (!(m_dataChar.properties() & (QLowEnergyCharacteristic::Write
+                                     | QLowEnergyCharacteristic::WriteNoResponse))) {
+        emit logMessage(QStringLiteral("FFE1 不支持写入，命令没有发出去"));
+        return false;
+    }
+
+    QByteArray data = payload;
+    if (!data.endsWith('\n'))
+        data.append('\n');
+
+    if (m_dataChar.properties() & QLowEnergyCharacteristic::Write)
+        m_service->writeCharacteristic(m_dataChar, data, QLowEnergyService::WriteWithResponse);
+    else
+        m_service->writeCharacteristic(m_dataChar, data, QLowEnergyService::WriteWithoutResponse);
+
+    emit logMessage(QStringLiteral("BLE 下发：%1").arg(QString::fromUtf8(payload).trimmed()));
+    return true;
+}
 void BleClient::disconnectDevice()
 {
     m_manualDisconnect = true;
@@ -215,6 +240,7 @@ void BleClient::onServiceStateChanged(QLowEnergyService::ServiceState state)
         setState(State::Error, QStringLiteral("未找到 FFE1 数据特征"));
         return;
     }
+    m_dataChar = target;
     if (!(target.properties() & QLowEnergyCharacteristic::Notify)) {
         setState(State::Error, QStringLiteral("FFE1 特征不支持通知"));
         return;

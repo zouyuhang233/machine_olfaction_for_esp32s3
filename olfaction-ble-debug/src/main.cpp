@@ -6,6 +6,9 @@
 #include <QScreen>
 #include <QSettings>
 #include <QTimer>
+#include <QThread>
+#include <QDir>
+#include <QTextStream>
 
 #include "MainWindow.h"
 
@@ -13,12 +16,17 @@ namespace {
 // 用屏幕抓取而不是 QWidget::grab()：后者在某些图标/特效组合下会崩
 QPixmap captureWindow(QWidget &window)
 {
-    if (QScreen *screen = window.screen()) {
-        const QPixmap shot = screen->grabWindow(window.winId());
-        if (!shot.isNull())
-            return shot;
+    // QWidget::grab() 在带图标/特效的界面上会崩，这里只用屏幕抓取；
+    // 抓不到就短暂重试，再不行返回空图（截图钩子会跳过），绝不退回 grab()。
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (QScreen *screen = window.screen()) {
+            const QPixmap shot = screen->grabWindow(window.winId());
+            if (!shot.isNull())
+                return shot;
+        }
+        QThread::msleep(80);
     }
-    return window.grab();
+    return QPixmap();
 }
 }
 
@@ -76,6 +84,12 @@ int main(int argc, char *argv[])
     const bool autoConnect = args.contains(QStringLiteral("--autoconnect"));
     if (autoConnect)
         QTimer::singleShot(400, &window, &MainWindow::autoScanAndConnect);
+
+    const int demoStreamIndex = args.indexOf(QStringLiteral("--demo-stream"));
+    if (demoStreamIndex >= 0) {
+        const int frames = (demoStreamIndex + 1 < args.size()) ? args.at(demoStreamIndex + 1).toInt() : 300;
+        QTimer::singleShot(300, &window, [&window, frames]() { window.feedDemoStream(qMax(2, frames)); });
+    }
 
     const int tabIndex = args.indexOf(QStringLiteral("--tab"));
     if (tabIndex >= 0 && tabIndex + 1 < args.size()) {

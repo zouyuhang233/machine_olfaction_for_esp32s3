@@ -13,18 +13,25 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QTextStream>
 #include <QEnterEvent>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
-#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QResizeEvent>
 #include <QShortcut>
 #include <QShowEvent>
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QStringList>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QProcess>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPainter>
@@ -37,8 +44,6 @@
 #include <QStackedWidget>
 #include <QSettings>
 #include <QSizePolicy>
-#include <QSplitter>
-#include <QSplitterHandle>
 #include <QVariantAnimation>
 #include <QtMath>
 #include <QTabBar>
@@ -49,60 +54,6 @@
 namespace {
 // 侧栏固定宽度（设计基准像素）：不跟随拖动变化，只随界面整体缩放
 constexpr int kSidebarWidth = 224;
-
-class SidebarSplitterHandle : public QSplitterHandle
-{
-public:
-    explicit SidebarSplitterHandle(Qt::Orientation orientation, QSplitter *parent)
-        : QSplitterHandle(orientation, parent)
-    {
-        // 宽度固定，分隔条只负责视觉分隔，不参与拖动
-        setCursor(Qt::ArrowCursor);
-    }
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        const QColor color(152, 162, 179, 90);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        const QPointF center = rect().center();
-        painter.drawRoundedRect(QRectF(center.x() - 0.5, rect().top() + 8, 1, height() - 16), 0.5, 0.5);
-    }
-};
-
-class SidebarSplitter : public QSplitter
-{
-public:
-    explicit SidebarSplitter(Qt::Orientation orientation, QWidget *parent = nullptr)
-        : QSplitter(orientation, parent)
-    {
-    }
-
-protected:
-    QSplitterHandle *createHandle() override
-    {
-        return new SidebarSplitterHandle(orientation(), this);
-    }
-};
-
-// 左侧面板：允许被 QSplitter 收缩到 0（默认 minimumSizeHint 会被内部控件撑住，
-// 折叠动画就只能"淡出"而不"变窄"）
-class SidebarPanel : public QFrame
-{
-public:
-    explicit SidebarPanel(QWidget *parent = nullptr)
-        : QFrame(parent)
-    {
-    }
-
-    QSize minimumSizeHint() const override
-    {
-        return QSize(0, QFrame::minimumSizeHint().height());
-    }
-};
 
 QString stateColor(bool dark, bool connected)
 {
@@ -115,7 +66,63 @@ void makePointer(QPushButton *button)
     button->setCursor(Qt::PointingHandCursor);
 }
 
-// 把样式表里所有 "Npx" 按缩放比统一放大，避免窗口拉大后"框变了、字没变"。
+// 自绘透明毛玻璃底板：QSS 的半透明 child frame 在 Windows 上不稳定，
+// 这里直接画圆角渐变与高光，保证浅色/深色主题下都能看清浮窗边界。
+class KeypadGlassPanel : public QFrame
+{
+public:
+    explicit KeypadGlassPanel(QWidget *parent = nullptr)
+        : QFrame(parent)
+    {
+        setFrameShape(QFrame::NoFrame);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAutoFillBackground(false);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const bool dark = property("glassDark").toBool();
+        const qreal radius = qMax(8, property("glassRadius").toInt());
+        const QRectF panel = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+
+        QLinearGradient fill(panel.topLeft(), panel.bottomRight());
+        if (dark) {
+            fill.setColorAt(0.0, QColor(42, 51, 68, 238));
+            fill.setColorAt(0.55, QColor(29, 37, 50, 226));
+            fill.setColorAt(1.0, QColor(18, 25, 36, 214));
+        } else {
+            fill.setColorAt(0.0, QColor(252, 254, 255, 238));
+            fill.setColorAt(0.55, QColor(235, 241, 249, 222));
+            fill.setColorAt(1.0, QColor(217, 228, 242, 205));
+        }
+
+        painter.setPen(QPen(dark ? QColor(255, 255, 255, 44)
+                                : QColor(255, 255, 255, 248), 1.0));
+        painter.setBrush(fill);
+        painter.drawRoundedRect(panel, radius, radius);
+
+        QLinearGradient gloss(panel.topLeft(), QPointF(panel.left(), panel.top() + panel.height() * 0.48));
+        gloss.setColorAt(0.0, dark ? QColor(255, 255, 255, 24) : QColor(255, 255, 255, 110));
+        gloss.setColorAt(1.0, QColor(255, 255, 255, 0));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(gloss);
+        painter.drawRoundedRect(panel.adjusted(1.0, 1.0, -1.0, -panel.height() * 0.48),
+                                qMax(7.0, radius - 1.0), qMax(7.0, radius - 1.0));
+
+        // 顶部拖动把手
+        const qreal gripWidth = 22.0;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(dark ? QColor(255, 255, 255, 62) : QColor(16, 24, 40, 58));
+        painter.drawRoundedRect(QRectF(panel.center().x() - gripWidth / 2.0,
+                                       panel.top() + 7.0, gripWidth, 3.0),
+                                1.5, 1.5);
+    }
+};
+
 QString scaleStyleSheet(const QString &sheet, double scale)
 {
     if (qFuzzyCompare(scale, 1.0))
@@ -184,14 +191,38 @@ MainWindow::MainWindow(QWidget *parent)
     resize(1320, 820);
 
     QSettings settings;
-    m_dark = settings.value(QStringLiteral("ui/dark"), false).toBool();
-    m_sidebarCollapsed = settings.value(QStringLiteral("ui/sidebarCollapsed"), false).toBool();
+    // QSettings 在注册表里把 bool 存成字符串 "true"/"false"，直接 toBool()
+    // 会把 "false" 也当成 true（和 Qt 的 String->bool 规则一致），这里按字面解析
+    // 注册表里的 bool 是 "true"/"false" 字符串，QVariant::toBool() 会把 "false"
+    // 当成 true（非空即真），所以这里只做字符串比较
+    const auto readBool = [](const QVariant &value, bool fallback) {
+        if (!value.isValid())
+            return fallback;
+        const QString text = value.toString().trimmed().toLower();
+        if (text.isEmpty())
+            return fallback;
+        return text == QLatin1String("true") || text == QLatin1String("1");
+    };
+    m_dark = readBool(settings.value(QStringLiteral("ui/dark")), false);
+    // 折叠只是临时 UI 状态，不做持久化：每次启动都是展开（避免注册表里残留的
+    // 旧值把面板藏起来）
+    m_sidebarCollapsed = false;
+    m_keypadRatioX = qBound(0.0, settings.value(QStringLiteral("ui/keypadRatioX"), 1.0).toDouble(), 1.0);
+    m_keypadRatioY = qBound(0.0, settings.value(QStringLiteral("ui/keypadRatioY"), 1.0).toDouble(), 1.0);
 
     m_sidebarAnim = new QVariantAnimation(this);
     m_scaleTimer = new QTimer(this);
     m_scaleTimer->setSingleShot(true);
     m_scaleTimer->setInterval(110);
     connect(m_scaleTimer, &QTimer::timeout, this, &MainWindow::applyPendingScale);
+
+    m_logTickerTimer = new QTimer(this);
+    m_logTickerTimer->setSingleShot(true);
+    m_logTickerTimer->setInterval(5000);
+    connect(m_logTickerTimer, &QTimer::timeout, this, [this]() {
+        if (m_logTicker)
+            m_logTicker->hide();
+    });
 
     buildUi();
     applyScaleMetrics();
@@ -282,6 +313,8 @@ void MainWindow::buildUi()
     // 选中 / 未选中各有一套图标：未选中是灰色线条，选中换成实心 + 主题蓝
     const QList<QPair<QString, QString>> railTabs{
         {QStringLiteral("debug"), QStringLiteral("调试")},
+        {QStringLiteral("monitor"), QStringLiteral("监测")},
+        {QStringLiteral("wifi"), QStringLiteral("WiFi")},
     };
     auto *railTabGroup = new QButtonGroup(m_rail);
     railTabGroup->setExclusive(true);
@@ -300,7 +333,12 @@ void MainWindow::buildUi()
         connect(button, &QPushButton::clicked, this, [this, tabIndex]() {
             if (m_pageStack)
                 m_pageStack->setCurrentIndex(tabIndex);
+            if (tabIndex == 1 && m_monitorPage)
+                m_monitorPage->rebuild();
+            if (tabIndex == 2)
+                requestWifiStatus();
             updateRailIcons();
+            updateLogTickerVisibility();
         });
         railTabGroup->addButton(button, tabIndex);
         m_tabButtons.append(button);
@@ -310,36 +348,6 @@ void MainWindow::buildUi()
 
     railLayout->addStretch();
 
-    const auto makeRailAction = [this](const QString &tooltip) {
-        auto *button = new QPushButton(m_rail);
-        button->setObjectName(QStringLiteral("railButton"));
-        button->setFixedSize(38, 38);
-        button->setIconSize(QSize(19, 19));
-        button->setToolTip(tooltip); // 说明只在鼠标悬停时出现
-        button->setAccessibleName(tooltip);
-        makePointer(button);
-        return button;
-    };
-
-    m_railScan = makeRailAction(QStringLiteral("扫描 BLE 设备 / 刷新串口"));
-    connect(m_railScan, &QPushButton::clicked, this, [this]() {
-        if (m_connectionMode == ConnectionMode::Ble) {
-            if (m_ble->state() == BleClient::State::Scanning)
-                return;
-            startScan();
-        } else {
-            refreshSerialPorts();
-        }
-    });
-    railLayout->addWidget(m_railScan, 0, Qt::AlignHCenter);
-
-    m_railConnect = makeRailAction(QStringLiteral("连接设备"));
-    connect(m_railConnect, &QPushButton::clicked, this, &MainWindow::connectOrDisconnect);
-    railLayout->addWidget(m_railConnect, 0, Qt::AlignHCenter);
-
-    m_railClear = makeRailAction(QStringLiteral("清空日志"));
-    connect(m_railClear, &QPushButton::clicked, this, &MainWindow::clearLogs);
-    railLayout->addWidget(m_railClear, 0, Qt::AlignHCenter);
 
     m_themeButton = new QPushButton(m_rail);
     m_themeButton->setObjectName(QStringLiteral("railButton"));
@@ -430,21 +438,18 @@ void MainWindow::buildUi()
     headerLayout->addWidget(statusChip, 0, Qt::AlignVCenter);
     rootLayout->addWidget(header);
 
-    m_contentSplitter = new SidebarSplitter(Qt::Horizontal, root);
-    m_contentSplitter->setObjectName(QStringLiteral("contentSplitter"));
-    m_contentSplitter->setHandleWidth(16);
-    m_contentSplitter->setChildrenCollapsible(true);
+    // 内容区：左面板（固定宽度）+ 分隔线 + 右侧页面区，用普通布局代替 QSplitter，
+    // 避免初始布局时面板被挤窄、也避免拖动把宽度改掉
+    m_contentRow = new QWidget(body);
+    auto *contentLayout = new QHBoxLayout(m_contentRow);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(px(12));
 
-    auto *connectionCard = new SidebarPanel(m_contentSplitter);
+    auto *connectionCard = new QFrame(m_contentRow);
     m_connectionCard = connectionCard;
     connectionCard->setObjectName(QStringLiteral("panel"));
-    connectionCard->setMinimumWidth(0);
-    connectionCard->setMaximumWidth(kSidebarWidth);
-    connectionCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-    m_sidebarOpacity = new QGraphicsOpacityEffect(connectionCard);
-    m_sidebarOpacity->setOpacity(1.0);
-    m_sidebarOpacity->setEnabled(false);
-    connectionCard->setGraphicsEffect(m_sidebarOpacity);
+    connectionCard->setFixedWidth(px(kSidebarWidth));
+    connectionCard->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 
     // 面板内容放进一个固定宽度的子控件：折叠时面板只是"裁切"内容，
     // 里面的按钮/文字不会随宽度重排被挤扁，看起来是真的滑进去
@@ -663,13 +668,14 @@ void MainWindow::buildUi()
     m_detailStack->addWidget(serialDetailsPage);
     connectionLayout->addWidget(m_detailStack);
 
+
     connectionLayout->addStretch();
-    m_footerNote = new QLabel(QStringLiteral("发现 Olfaction-ESP32 后会自动选中"), connectionCard);
+    m_footerNote = new QLabel(QStringLiteral("发现设备后自动选中"), connectionCard);
     m_footerNote->setObjectName(QStringLiteral("footerNote"));
     m_footerNote->setWordWrap(true);
     connectionLayout->addWidget(m_footerNote);
 
-    auto *rightPanel = new QWidget(m_contentSplitter);
+    auto *rightPanel = new QWidget(m_contentRow);
     m_rightPanel = rightPanel;
     auto *right = new QVBoxLayout(rightPanel);
     right->setContentsMargins(0, 0, 0, 0);
@@ -689,17 +695,12 @@ void MainWindow::buildUi()
     logHead->addWidget(logTitle);
     logHead->addStretch();
 
-    m_rawJsonToggle = new QPushButton(QStringLiteral("原始 JSON"), logCard);
-    m_rawJsonToggle->setObjectName(QStringLiteral("toggleButton"));
-    m_rawJsonToggle->setCheckable(true);
-    m_rawJsonToggle->setFixedHeight(34);
-    makePointer(m_rawJsonToggle);
-    m_autoScrollToggle = new QPushButton(QStringLiteral("自动滚动"), logCard);
-    m_autoScrollToggle->setObjectName(QStringLiteral("toggleButton"));
-    m_autoScrollToggle->setCheckable(true);
-    m_autoScrollToggle->setChecked(true);
-    m_autoScrollToggle->setFixedHeight(34);
-    makePointer(m_autoScrollToggle);
+    m_statsLabel = new QLabel(QStringLiteral("未连接 · -- · 0 帧"), logCard);
+    m_statsLabel->setObjectName(QStringLiteral("mutedText"));
+    m_statsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_statsLabel->setVisible(false);  // 未连接时隐藏，收到第一帧才出现
+    logHead->addWidget(m_statsLabel);
+    logHead->addSpacing(10);
 
     auto *copyButton = new QPushButton(QStringLiteral("复制日志"), logCard);
     copyButton->setObjectName(QStringLiteral("ghostButton"));
@@ -712,9 +713,6 @@ void MainWindow::buildUi()
     connect(copyButton, &QPushButton::clicked, this, &MainWindow::copyLogs);
     connect(clearButton, &QPushButton::clicked, this, &MainWindow::clearLogs);
 
-    logHead->addWidget(m_rawJsonToggle);
-    logHead->addWidget(m_autoScrollToggle);
-    logHead->addSpacing(4);
     logHead->addWidget(copyButton);
     logHead->addWidget(clearButton);
     logLayout->addLayout(logHead);
@@ -724,31 +722,102 @@ void MainWindow::buildUi()
     m_logView->setReadOnly(true);
     m_logView->setLineWrapMode(QPlainTextEdit::NoWrap);
     m_logView->setMaximumBlockCount(6000);
+    m_logView->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_logView->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_logView->setPlaceholderText(QStringLiteral("连接设备后，每秒的传感器参数会显示在这里"));
     logLayout->addWidget(m_logView, 1);
+
+    // 日志右下角的透明毛玻璃按键浮窗：2×2 方形圆角按键
+    m_keypadOverlay = new KeypadGlassPanel(logCard);
+    m_keypadOverlay->setObjectName(QStringLiteral("keypadOverlay"));
+    m_keypadOverlay->setProperty("glassRadius", px(24));
+    m_keypadOverlay->setProperty("glassDark", m_dark);
+    m_keypadOverlay->setCursor(Qt::OpenHandCursor);
+    m_keypadOverlay->installEventFilter(this);
+
+    m_keypadLayout = new QGridLayout(m_keypadOverlay);
+    m_keypadLayout->setContentsMargins(px(14), px(14), px(14), px(14));
+    m_keypadLayout->setHorizontalSpacing(px(8));
+    m_keypadLayout->setVerticalSpacing(px(8));
+
+    const auto addKeypadButton = [this, logCard](int row, int column,
+                                                   const QString &tooltip, const QString &key) {
+        QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("button")},
+                            {QStringLiteral("key"), key}};
+        auto *button = new QPushButton(logCard);
+        button->setObjectName(QStringLiteral("keypadButton"));
+        button->setProperty("keyName", key);
+        button->setAccessibleName(tooltip);
+        button->setEnabled(false);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setAttribute(Qt::WA_Hover, true);
+        makePointer(button);
+        connect(button, &QPushButton::clicked, this, [this, command]() {
+            sendDeviceCommand(command);
+        });
+        m_keypadLayout->addWidget(button, row, column);
+        m_controlButtons.append(button);
+    };
+    addKeypadButton(0, 0, QStringLiteral("左"), QStringLiteral("left"));
+    addKeypadButton(0, 1, QStringLiteral("右"), QStringLiteral("right"));
+    addKeypadButton(1, 0, QStringLiteral("确定"), QStringLiteral("ok"));
+    addKeypadButton(1, 1, QStringLiteral("返回"), QStringLiteral("back"));
+
+
+    auto *keypadShadow = new QGraphicsDropShadowEffect(m_keypadOverlay);
+    keypadShadow->setBlurRadius(px(30));
+    keypadShadow->setOffset(0, px(9));
+    keypadShadow->setColor(QColor(16, 24, 40, m_dark ? 120 : 58));
+    m_keypadOverlay->setGraphicsEffect(keypadShadow);
+    m_keypadOverlay->raise();
 
     m_pageStack = new QStackedWidget(rightPanel);
     m_pageStack->setObjectName(QStringLiteral("pageStack"));
     m_pageStack->addWidget(logCard);
+
+    m_monitorPage = new MonitorPage(&m_history, rightPanel);
+    m_pageStack->addWidget(m_monitorPage);
+
+    m_wifiPage = new WiFiPage(rightPanel);
+    m_pageStack->addWidget(m_wifiPage);
+    connect(m_wifiPage, &WiFiPage::applyRequested, this, &MainWindow::onWifiApply);
+    connect(m_wifiPage, &WiFiPage::refreshRequested, this, &MainWindow::requestWifiStatus);
     m_pageStack->setCurrentIndex(0);
     right->addWidget(m_pageStack, 1);
 
-    m_contentSplitter->addWidget(connectionCard);
-    m_contentSplitter->addWidget(rightPanel);
-    m_contentSplitter->setCollapsible(0, true);
-    m_contentSplitter->setCollapsible(1, false);
-    m_contentSplitter->setStretchFactor(0, 0);
-    m_contentSplitter->setStretchFactor(1, 1);
-    if (QWidget *handle = m_contentSplitter->handle(1)) {
-        // 宽度已固定：分隔条不吃鼠标事件，只当视觉分隔线
-        handle->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    }
-    rootLayout->addWidget(m_contentSplitter, 1);
+    m_sidebarDivider = new QFrame(m_contentRow);
+    m_sidebarDivider->setObjectName(QStringLiteral("sidebarDivider"));
+    m_sidebarDivider->setFixedWidth(1);
+    m_sidebarDivider->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+
+    contentLayout->addWidget(connectionCard, 0);
+    contentLayout->addWidget(m_sidebarDivider, 0);
+    contentLayout->addWidget(rightPanel, 1);
+    rootLayout->addWidget(m_contentRow, 1);
+
+    // 底部日志：无边框、无背景的小字提示，显示 5 秒后自动隐藏
+    m_logTicker = new QFrame(body);
+    m_logTicker->setObjectName(QStringLiteral("logTicker"));
+    auto *tickerLayout = new QHBoxLayout(m_logTicker);
+    tickerLayout->setContentsMargins(px(18), px(4), px(18), px(6));
+    tickerLayout->setSpacing(0);
+
+    m_logTickerLabel = new QLabel(m_logTicker);
+    m_logTickerLabel->setObjectName(QStringLiteral("logTickerText"));
+    m_logTickerLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_logTickerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_logTickerLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    tickerLayout->addWidget(m_logTickerLabel, 1);
+
+    rootLayout->addWidget(m_logTicker, 0);
+    m_logTicker->setVisible(false);
     setCentralWidget(root);
 
     QTimer::singleShot(0, this, [this]() {
-        animateSidebar(m_sidebarCollapsed, false, false);
+        m_sidebarCollapsed = false;              // 启动一律展开
+        animateSidebar(false, false, false);
     });
+    QTimer::singleShot(0, this, &MainWindow::updateKeypadGeometry);
 
     m_bleModeButton->setChecked(true);
     m_connectionStack->setCurrentIndex(0);
@@ -814,7 +883,7 @@ void MainWindow::applyTheme()
         QLabel#detailValue { color: %2; font-size: 11px; font-weight: 600; }
         QLabel#footerNote { color: %3; font-size: 10px; }
         QFrame#panel { background: %4; border: 1px solid %6; border-radius: 20px; }
-        QFrame#statusChip { background: %7; border: none; border-radius: 19px; }
+        QFrame#statusChip { background: transparent; border: none; }
         QLabel#statusText { font-size: 12px; font-weight: 600; }
         QLabel#statusDot { border-radius: 6px; background: #DC6803; }
         QStackedWidget#connectionStack, QStackedWidget#detailStack { background: transparent; border: none; }
@@ -835,6 +904,13 @@ void MainWindow::applyTheme()
         QPushButton#themeButton { background: %7; border: 1px solid %6; border-radius: 19px; padding: 0; }
         QPushButton#themeButton:pressed { background: %8; border-color: %5; }
         QPushButton#ghostButton { background: transparent; color: %3; border: 1px solid transparent; border-radius: 9px; font-size: 12px; padding: 0 10px; }
+        QFrame#keypadOverlay { background: @KEYPADBG@; border: 1px solid @KEYPADBORDER@; border-radius: 24px; }
+        QPushButton#keypadButton, QPushButton#keypadArrowButton { background: @KEYPADBTN@; border: 1px solid @KEYPADBTNBORDER@; border-radius: 17px; color: %2; font-size: 13px; font-weight: 650; padding: 0; }
+        QPushButton#keypadArrowButton { font-size: 20px; font-weight: 700; }
+        QPushButton#keypadButton:hover, QPushButton#keypadArrowButton:hover { background: @KEYPADBTNHOVER@; border-color: %5; }
+        QPushButton#keypadButton:pressed, QPushButton#keypadArrowButton:pressed { background: @KEYPADBTNPRESSED@; }
+        QPushButton#keypadButton:disabled, QPushButton#keypadArrowButton:disabled { color: %3; background: @KEYPADBTNDISABLED@; border-color: @KEYPADBTNDISABLEDBORDER@; }
+
         QFrame#rail { background: transparent; border: none; }
         QFrame#railSeparator { background: %6; border: none; }
         QPushButton#railButton { background: %7; border: 1px solid %6; border-radius: 19px; padding: 0; }
@@ -847,18 +923,35 @@ void MainWindow::applyTheme()
         QPushButton#toggleButton { background: transparent; color: %3; border: 1px solid %6; border-radius: 9px; font-size: 11px; font-weight: 600; padding: 0 11px; }
         QPushButton#toggleButton:hover { background: %8; }
         QPushButton#toggleButton:checked { background: %5; color: white; border-color: %5; }
+        QFrame#logTicker { background: transparent; border: none; border-radius: 0; }
+        QLabel#logTickerText { color: %3; font-size: 11px; }
+        QLabel#monitorCardTitle { color: %2; font-size: 13px; font-weight: 650; }
+        QFrame#panelSeparator { background: %6; border: none; }
+        QLineEdit#textInput { background: %7; border: 1px solid %6; border-radius: 11px; padding: 0 10px; color: %2; font-size: 12px; selection-background-color: %5; }
+        QLineEdit#textInput:hover { border-color: %9; }
+        QLineEdit#textInput:focus { border: 1px solid %5; }
+        QLineEdit#textInput:disabled { color: %3; background: %8; }
         QComboBox#deviceCombo { background: %7; border: 1px solid %6; border-radius: 11px; padding: 0 12px; color: %2; font-size: 12px; }
         QComboBox#deviceCombo:hover { border-color: %9; }
         QComboBox#deviceCombo:focus { border: 1px solid %5; }
         QComboBox#deviceCombo::drop-down { border: none; width: 28px; }
+
         QComboBox QAbstractItemView { background: %4; color: %2; border: 1px solid %6; border-radius: 8px; selection-background-color: %8; selection-color: %2; outline: none; padding: 5px; }
         QProgressBar#scanProgress { border: none; background: %6; border-radius: 1px; }
         QProgressBar#scanProgress::chunk { background: %5; border-radius: 1px; }
         QPlainTextEdit#logView { background: %7; color: %2; border: 1px solid %6; border-radius: 13px; padding: 12px; selection-background-color: %5; }
-        QScrollBar:vertical { background: transparent; width: 10px; margin: 5px 2px; }
-        QScrollBar::handle:vertical { background: %6; min-height: 32px; border-radius: 4px; }
-        QScrollBar::handle:vertical:hover { background: %9; }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+        /* 滚动条：细圆角、无箭头、无轨道底色；内容没超出时 Qt 按 AsNeeded 自动不显示 */
+        QScrollBar:vertical { background: transparent; width: 13px; margin: 0px; border: none; }
+        QScrollBar::handle:vertical { background: @SCROLLHANDLE@; min-height: 44px; border-radius: 3px; margin: 3px 3px; }
+        QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed { background: @SCROLLHOVER@; }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; background: transparent; border: none; }
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+        QScrollBar:horizontal { background: transparent; height: 13px; margin: 0px; border: none; }
+        QScrollBar::handle:horizontal { background: @SCROLLHANDLE@; min-width: 44px; border-radius: 3px; margin: 3px 3px; }
+        QScrollBar::handle:horizontal:hover, QScrollBar::handle:horizontal:pressed { background: @SCROLLHOVER@; }
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; background: transparent; border: none; }
+        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+        QScrollBar::corner { background: transparent; }
         QToolTip { background: %4; color: %2; border: 1px solid %6; padding: 6px 8px; }
     )")
         .arg(bg)
@@ -883,15 +976,110 @@ void MainWindow::applyTheme()
     themed.replace(QStringLiteral("@ACCENTSOFT@"),
                    m_dark ? QStringLiteral("rgba(113, 134, 255, 0.55)")
                           : QStringLiteral("rgba(79, 107, 255, 0.40)"));
+    themed.replace(QStringLiteral("@SCROLLHANDLE@"),
+                   m_dark ? QStringLiteral("rgba(148, 163, 184, 0.50)")
+                          : QStringLiteral("rgba(16, 24, 40, 0.26)"));
+    themed.replace(QStringLiteral("@SCROLLHOVER@"),
+                   m_dark ? QStringLiteral("rgba(148, 163, 184, 0.82)")
+                          : QStringLiteral("rgba(16, 24, 40, 0.46)"));
     themed.replace(QStringLiteral("@ACCENT@"), accent);
+    themed.replace(QStringLiteral("@KEYPADBG@"),
+                   m_dark ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(28,35,47,0.88),stop:0.55 rgba(22,29,40,0.76),stop:1 rgba(15,21,31,0.60))")
+                          : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(255,255,255,0.86),stop:0.55 rgba(255,255,255,0.66),stop:1 rgba(240,246,255,0.50))"));
+    themed.replace(QStringLiteral("@KEYPADBORDER@"),
+                   m_dark ? QStringLiteral("rgba(255,255,255,0.16)")
+                          : QStringLiteral("rgba(255,255,255,0.92)"));
+    themed.replace(QStringLiteral("@KEYPADBTN@"),
+                   m_dark ? QStringLiteral("rgba(255,255,255,0.08)")
+                          : QStringLiteral("rgba(255,255,255,0.62)"));
+    themed.replace(QStringLiteral("@KEYPADBTNBORDER@"),
+                   m_dark ? QStringLiteral("rgba(255,255,255,0.13)")
+                          : QStringLiteral("rgba(255,255,255,0.96)"));
+    themed.replace(QStringLiteral("@KEYPADBTNHOVER@"),
+                   m_dark ? QStringLiteral("rgba(113,134,255,0.24)")
+                          : QStringLiteral("rgba(79,107,255,0.16)"));
+    themed.replace(QStringLiteral("@KEYPADBTNPRESSED@"),
+                   m_dark ? QStringLiteral("rgba(113,134,255,0.34)")
+                          : QStringLiteral("rgba(79,107,255,0.24)"));
+    themed.replace(QStringLiteral("@KEYPADBTNDISABLED@"),
+                   m_dark ? QStringLiteral("rgba(255,255,255,0.04)")
+                          : QStringLiteral("rgba(255,255,255,0.36)"));
+    themed.replace(QStringLiteral("@KEYPADBTNDISABLEDBORDER@"),
+                   m_dark ? QStringLiteral("rgba(255,255,255,0.07)")
+                          : QStringLiteral("rgba(255,255,255,0.62)"));
     setStyleSheet(scaleStyleSheet(themed, m_uiScale));
 
     QFont mono(QStringLiteral("Cascadia Mono"));
     if (!mono.exactMatch()) mono = QFont(QStringLiteral("Consolas"));
     mono.setPointSizeF(9.5 * m_uiScale);
     m_logView->setFont(mono);
+    if (m_logTickerLabel) {
+        QFont tickerFont = mono;   // 跟日志同一套等宽字体，数字对齐
+        tickerFont.setPointSizeF(9.0 * m_uiScale);
+        m_logTickerLabel->setFont(tickerFont);
+    }
     updateSidebarToggle();
     updateRailIcons();
+    if (m_monitorPage)
+        m_monitorPage->applyTheme(m_dark);
+    if (m_wifiPage)
+        m_wifiPage->applyTheme(m_dark);
+    if (m_keypadOverlay) {
+        const QString buttonBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.10)")
+                                        : QStringLiteral("rgba(255, 255, 255, 0.84)");
+        const QString buttonBorder = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.15)")
+                                            : QStringLiteral("rgba(255, 255, 255, 0.98)");
+        const QString buttonHover = m_dark ? QStringLiteral("rgba(113, 134, 255, 0.28)")
+                                           : QStringLiteral("rgba(79, 107, 255, 0.18)");
+        const QString buttonPressed = m_dark ? QStringLiteral("rgba(113, 134, 255, 0.40)")
+                                             : QStringLiteral("rgba(79, 107, 255, 0.28)");
+        const QString disabledBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.05)")
+                                          : QStringLiteral("rgba(255, 255, 255, 0.48)");
+        const QString disabledBorder = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.08)")
+                                              : QStringLiteral("rgba(255, 255, 255, 0.72)");
+        m_keypadOverlay->setStyleSheet(QStringLiteral(R"(
+            QPushButton#keypadButton, QPushButton#keypadArrowButton {
+                background-color: %1;
+                border: 1px solid %2;
+                border-radius: %3px;
+                color: %4;
+                font-size: %5px;
+                font-weight: 650;
+                padding: 0;
+            }
+            QPushButton#keypadArrowButton { font-size: %6px; font-weight: 700; }
+            QPushButton#keypadButton:hover, QPushButton#keypadArrowButton:hover {
+                background-color: %7;
+                border-color: %8;
+            }
+            QPushButton#keypadButton:pressed, QPushButton#keypadArrowButton:pressed {
+                background-color: %9;
+            }
+            QPushButton#keypadButton:disabled, QPushButton#keypadArrowButton:disabled {
+                color: %10;
+                background-color: %11;
+                border-color: %12;
+            }
+            QPushButton#keypadButton:disabled:hover, QPushButton#keypadArrowButton:disabled:hover {
+                background-color: %7;
+                border-color: %8;
+            }
+        )").arg(buttonBg, buttonBorder)
+               .arg(px(17))
+               .arg(m_dark ? QStringLiteral("#F5F7FA") : QStringLiteral("#101828"))
+               .arg(px(13))
+               .arg(px(20))
+               .arg(buttonHover, m_dark ? QStringLiteral("#7186FF") : QStringLiteral("#4F6BFF"))
+               .arg(buttonPressed)
+               .arg(m_dark ? QStringLiteral("#98A2B3") : QStringLiteral("#98A2B3"))
+               .arg(disabledBg, disabledBorder));
+        m_keypadOverlay->setProperty("glassDark", m_dark);
+        m_keypadOverlay->setProperty("glassRadius", px(24));
+        m_keypadOverlay->update();
+        if (auto *shadow = qobject_cast<QGraphicsDropShadowEffect *>(m_keypadOverlay->graphicsEffect()))
+            shadow->setColor(QColor(16, 24, 40, m_dark ? 120 : 58));
+        updateKeypadGeometry();
+    }
     applyNativeWindowTheme();
 }
 
@@ -1024,7 +1212,7 @@ void MainWindow::switchConnectionMode(ConnectionMode mode)
     m_detailStack->setCurrentIndex(mode == ConnectionMode::Ble ? 0 : 1);
 
     if (mode == ConnectionMode::Ble) {
-        m_footerNote->setText(QStringLiteral("发现 Olfaction-ESP32 后会自动选中"));
+        m_footerNote->setText(QStringLiteral("发现设备后自动选中"));
         updateConnectionUi(QStringLiteral("等待 BLE 连接"), false, false, false, false);
         appendLog(QStringLiteral("已切换到 BLE 蓝牙连接模式"));
     } else {
@@ -1043,6 +1231,25 @@ void MainWindow::updateConnectionUi(const QString &text, bool connected, bool bu
 {
     m_statusLabel->setText(text);
     updateRailIcons();
+
+    // 断开时隐藏统计（只切换可见性，不改布局结构）
+    if (!connected) {
+        m_statsArmed = false;
+        if (m_statsLabel)
+            m_statsLabel->setVisible(false);
+    }
+
+    // WiFi 配置：连上才解锁；刚连上时问一次设备当前状态
+    const bool wasConnected = m_wifiUnlocked;
+    m_wifiUnlocked = connected;
+    setWifiControlsEnabled(connected);
+    setControlButtonsEnabled(connected);
+    if (connected && !wasConnected) {
+        // 串口打开会拉 DTR/RTS 让板子复位，立刻发命令会掉在复位窗口里，
+        // 所以串口多等 2 秒；BLE 已经走完服务发现，给 300 ms 就够。
+        const int delayMs = m_connectionMode == ConnectionMode::Serial ? 2000 : 300;
+        QTimer::singleShot(delayMs, this, &MainWindow::requestWifiStatus);
+    }
 
     QString color;
     if (error) color = QStringLiteral("#E5484D");
@@ -1146,6 +1353,69 @@ void MainWindow::onLineReceived(const QByteArray &line)
         return;
     }
 
+    if (type == QStringLiteral("wifi")) {
+        updateWifiStatus(object);
+        return;
+    }
+    if (type == QStringLiteral("ack")) {
+        appendLog(QStringLiteral("设备回执：%1").arg(m_lastRawLine));
+        return;
+    }
+
+    if (type == QStringLiteral("i2c")) {
+        QStringList devices;
+        const QJsonArray list = object.value(QStringLiteral("devices")).toArray();
+        for (const QJsonValue &value : list)
+            devices.append(value.toString());
+        QString text = QStringLiteral("I2C 扫描：%1")
+                           .arg(devices.isEmpty() ? QStringLiteral("没有设备应答")
+                                                  : devices.join(QStringLiteral(", ")));
+        text += QStringLiteral("   BME690 %1")
+                    .arg(object.value(QStringLiteral("bme690")).toBool() ? QStringLiteral("在线")
+                                                                        : QStringLiteral("未接"));
+        text += QStringLiteral("   SCD41 %1")
+                    .arg(object.value(QStringLiteral("scd41")).toBool() ? QStringLiteral("在线")
+                                                                       : QStringLiteral("未接"));
+        const QString i2cError = object.value(QStringLiteral("error")).toString();
+        if (!i2cError.isEmpty())
+            text += QStringLiteral("   错误：%1").arg(i2cError);
+        appendLog(text);
+        return;
+    }
+
+    if (type == QStringLiteral("aux")) {
+        QString text;
+        const QJsonValue co2 = object.value(QStringLiteral("co2_ppm"));
+        if (co2.isDouble())
+            text += QStringLiteral("CO2 %1 ppm").arg(co2.toInt());
+        else
+            text += object.value(QStringLiteral("scd41_present")).toBool()
+                        ? QStringLiteral("SCD41 预热中")
+                        : QStringLiteral("SCD41 未接入");
+
+        text += QStringLiteral("   MQ-137 ");
+        const QJsonValue nh3 = object.value(QStringLiteral("nh3_rs_kohm"));
+        const qint64 warmup = object.value(QStringLiteral("warmup_ms")).toInteger();
+        if (nh3.isDouble()) {
+            text += QStringLiteral("%1 kΩ").arg(nh3.toDouble(), 0, 'f', 1);
+        } else if (warmup > 0) {
+            text += QStringLiteral("预热 %1 s").arg(warmup / 1000);
+        } else if (object.value(QStringLiteral("r0_kohm")).isNull()) {
+            text += QStringLiteral("待标定 R0");
+        } else {
+            text += QStringLiteral("未接线");
+        }
+
+        text += QStringLiteral("   加热 %1")
+                    .arg(object.value(QStringLiteral("heater")).toBool() ? QStringLiteral("开")
+                                                                        : QStringLiteral("关"));
+        text += QStringLiteral("   ADC %1 mV（波动 %2 mV）")
+                    .arg(object.value(QStringLiteral("nh3_adc_mv")).toInt())
+                    .arg(object.value(QStringLiteral("nh3_span_mv")).toInt());
+        appendLog(text);
+        return;
+    }
+
     if (type != QStringLiteral("sensor")) {
         appendLog(m_lastRawLine);
         return;
@@ -1166,28 +1436,139 @@ void MainWindow::onLineReceived(const QByteArray &line)
     const bool present = object.value(QStringLiteral("present")).toBool();
     const bool valid = object.value(QStringLiteral("valid")).toBool();
     const bool gasValid = object.value(QStringLiteral("gas_valid")).toBool();
+    // heat_stable 是后加的字段：老固件/演示数据没有这个键时按"已稳定"处理
+    const bool heatStable = object.contains(QStringLiteral("heat_stable"))
+                                ? object.value(QStringLiteral("heat_stable")).toBool()
+                                : true;
     const QString sensorState = !present ? QStringLiteral("未找到")
                                : !valid ? QStringLiteral("读取失败")
+                               : (gasValid && !heatStable) ? QStringLiteral("预热中 / Rs 未稳定")
                                : gasValid ? QStringLiteral("正常")
                                           : QStringLiteral("环境正常 / Rs 无效");
 
+    // 写入实时曲线历史（监测页用）
+    const bool hasScd41Fields = object.contains(QStringLiteral("scd41_present")) ||
+                                object.contains(QStringLiteral("co2_ppm"));
+    const bool scdPresent = object.value(QStringLiteral("scd41_present")).toBool();
+    const bool scdValid = object.value(QStringLiteral("scd41_valid")).toBool();
+    const QJsonValue co2Value = object.value(QStringLiteral("co2_ppm"));
+    const bool co2Ok = co2Value.isDouble() && (!object.contains(QStringLiteral("scd41_valid")) || scdValid);
+
+    QString scdBadge;
+    if (co2Ok) {
+        const QJsonValue scdT = object.value(QStringLiteral("scd41_temp_c"));
+        const QJsonValue scdH = object.value(QStringLiteral("scd41_humi_pct"));
+        if (scdT.isDouble() && scdH.isDouble()) {
+            scdBadge = QStringLiteral("SCD41 · %1°C / %2%")
+                           .arg(scdT.toDouble(), 0, 'f', 1)
+                           .arg(scdH.toDouble(), 0, 'f', 0);
+        } else {
+            scdBadge = QStringLiteral("SCD41 · 正常");
+        }
+    } else if (scdPresent) {
+        scdBadge = QStringLiteral("SCD41 · 预热中");
+    } else if (hasScd41Fields) {
+        scdBadge = QStringLiteral("SCD41 · 未接入");
+    } else {
+        scdBadge = QStringLiteral("SCD41 · 等待");
+    }
+
+    const QString bmeEnvBadge = !present ? QStringLiteral("BME690 · 未找到")
+                               : valid ? QStringLiteral("BME690 · 正常")
+                                       : QStringLiteral("BME690 · 异常");
+    const QString bmeGasBadge = !present ? QStringLiteral("BME690 · 未找到")
+                               : !valid ? QStringLiteral("BME690 · 异常")
+                               : !gasValid ? QStringLiteral("BME690 · Rs 无效")
+                               : !heatStable ? QStringLiteral("BME690 · 预热中")
+                                             : QStringLiteral("BME690 · 稳定");
+
+    {
+        SensorPoint point;
+        point.ms = object.value(QStringLiteral("ms")).toInteger();
+        if (point.ms <= 0)
+            point.ms = QDateTime::currentMSecsSinceEpoch();
+        const auto numberOrNan = [&object](const QString &key) {
+            const QJsonValue value = object.value(key);
+            return value.isDouble() ? value.toDouble() : qQNaN();
+        };
+        point.temp = valid ? numberOrNan(QStringLiteral("temp_c")) : qQNaN();
+        point.humidity = valid ? numberOrNan(QStringLiteral("humidity_pct")) : qQNaN();
+        point.pressure = valid ? numberOrNan(QStringLiteral("pressure_hpa")) : qQNaN();
+        /* 预热首帧的 Rs 会到几百 kΩ 甚至上 MΩ，绘进曲线会把 Y 轴量程拉偏；
+         * 未稳定时给 NaN，让曲线断开而不是画假尖峰。 */
+        point.gas = (valid && gasValid && heatStable) ? numberOrNan(QStringLiteral("gas_kohm")) : qQNaN();
+        point.co2 = co2Ok ? co2Value.toDouble() : qQNaN();
+        m_history.append(point);
+        if (m_monitorPage) {
+            m_monitorPage->updateSensorBadges(
+                bmeEnvBadge, present && valid,
+                bmeGasBadge, present && valid && gasValid && heatStable,
+                present && valid && (!gasValid || !heatStable),
+                scdBadge, co2Ok, scdPresent && !co2Ok);
+            m_monitorPage->appendSample();
+        }
+    }
+
     QString human = QStringLiteral("T %1 °C   H %2 %RH   P %3 hPa   Rs %4 kΩ   %5")
                         .arg(tempText, humiText, pressText, gasText, sensorState);
+
+    // 辅助气体通道（SCD41 CO2，以及兼容旧固件的 MQ-137 NH3）
+    if (co2Ok) {
+        human += QStringLiteral("   CO2 %1 ppm").arg(co2Value.toInt());
+    } else if (scdPresent) {
+        human += QStringLiteral("   CO2 预热中");
+    } else if (hasScd41Fields) {
+        human += QStringLiteral("   CO2 未接入");
+    }
+
+    const QJsonValue nh3Value = object.value(QStringLiteral("nh3_rs_kohm"));
+    if (nh3Value.isDouble()) {
+        human += QStringLiteral("   NH3 %1 kΩ").arg(nh3Value.toDouble(), 0, 'f', 1);
+    } else {
+        const QJsonValue warmValue = object.value(QStringLiteral("nh3_warmup_ms"));
+        if (warmValue.isDouble() && warmValue.toInteger() > 0)
+            human += QStringLiteral("   NH3 预热 %1 s").arg(warmValue.toInteger() / 1000);
+    }
+
     const qint64 sample = object.value(QStringLiteral("sample")).toInteger();
     if (sample > 0)
         human += QStringLiteral("   #%1").arg(sample);
 
-    appendLog(human);
-    if (m_rawJsonToggle->isChecked())
-        appendLog(QStringLiteral("           %1").arg(m_lastRawLine));
+    // 连接统计：连接时长 + 已收帧数（纯文字，无背景；未连接时不显示）
+    if (!m_statsArmed) {
+        m_connTimer.start();
+        m_frameCount = 0;
+        m_statsArmed = true;
+        if (m_statsLabel)
+            m_statsLabel->setVisible(true);
+    }
+    ++m_frameCount;
+    if (m_statsLabel) {
+        const qint64 secs = m_connTimer.elapsed() / 1000;
+        m_statsLabel->setText(QStringLiteral("已连接 %1:%2:%3 · 已收 %4 帧")
+                                  .arg(secs / 3600, 2, 10, QLatin1Char('0'))
+                                  .arg((secs / 60) % 60, 2, 10, QLatin1Char('0'))
+                                  .arg(secs % 60, 2, 10, QLatin1Char('0'))
+                                  .arg(m_frameCount));
+    }
+
+    appendLog(human, false);
 }
 
-void MainWindow::appendLog(const QString &message)
+void MainWindow::appendLog(const QString &message, bool notify)
 {
     if (!m_logView) return;
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
-    m_logView->appendPlainText(QStringLiteral("[%1] %2").arg(stamp, message));
-    if (m_autoScrollToggle && m_autoScrollToggle->isChecked()) {
+    const QString line = QStringLiteral("[%1] %2").arg(stamp, message);
+    m_logView->appendPlainText(line);
+    m_lastLogLine = line;
+    updateLogTickerText();
+    if (notify && m_logTicker && m_logTickerTimer
+        && m_pageStack && m_pageStack->currentIndex() != 0) {
+        m_logTicker->show();
+        m_logTickerTimer->start();
+    }
+    if (m_logView) {
         auto *bar = m_logView->verticalScrollBar();
         bar->setValue(bar->maximum());
     }
@@ -1314,7 +1695,11 @@ void MainWindow::onSerialLineReceived(const QByteArray &line)
         const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
         if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
             const QString type = doc.object().value(QStringLiteral("type")).toString();
-            if (type == QStringLiteral("sensor") || type == QStringLiteral("hello")) {
+            static const QStringList kForwardedTypes = {
+                QStringLiteral("sensor"), QStringLiteral("hello"), QStringLiteral("wifi"),
+                QStringLiteral("ack"), QStringLiteral("i2c"), QStringLiteral("aux"),
+            };
+            if (kForwardedTypes.contains(type)) {
                 onLineReceived(json);
                 return;
             }
@@ -1361,11 +1746,38 @@ void MainWindow::showDemoSnapshot()
     onLineReceived(QByteArrayLiteral(
         R"({"type":"hello","device":"Olfaction-ESP32","fw":"1.0.0","interval_ms":1000})"));
     onLineReceived(QByteArrayLiteral(
-        R"({"type":"sensor","ms":1268000,"temp_c":27.24,"humidity_pct":56.71,"pressure_hpa":1009.06,"gas_kohm":32.58,"valid":true,"gas_valid":true,"present":true,"chip_id":97,"variant_id":2,"sample":1268})"));
+        R"({"type":"sensor","ms":1268000,"temp_c":27.24,"humidity_pct":56.71,"pressure_hpa":1009.06,"gas_kohm":32.58,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":611,"nh3_rs_kohm":22.2,"nh3_adc_mv":518,"nh3_valid":true,"nh3_warmup_ms":0,"present":true,"chip_id":97,"variant_id":2,"sample":1268})"));
     onLineReceived(QByteArrayLiteral(
-        R"({"type":"sensor","ms":1269000,"temp_c":27.25,"humidity_pct":56.67,"pressure_hpa":1009.05,"gas_kohm":32.51,"valid":true,"gas_valid":true,"present":true,"chip_id":97,"variant_id":2,"sample":1269})"));
+        R"({"type":"sensor","ms":1269000,"temp_c":27.25,"humidity_pct":56.67,"pressure_hpa":1009.05,"gas_kohm":32.51,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":612,"nh3_rs_kohm":22.1,"nh3_adc_mv":520,"nh3_valid":true,"nh3_warmup_ms":0,"present":true,"chip_id":97,"variant_id":2,"sample":1269})"));
+    onLineReceived(QByteArrayLiteral(
+        R"({"type":"aux","co2_ppm":612,"scd41_present":true,"nh3_rs_kohm":22.1,"nh3_adc_mv":520,"nh3_span_mv":3,"nh3_valid":true,"heater":true,"warmup_ms":0,"r0_kohm":21.4})"));
 }
 
+
+// 演示用：灌入 count 帧 1 Hz 的合成数据，让监测页的曲线有内容
+void MainWindow::feedDemoStream(int count)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < count; ++i) {
+        const double t = double(i);
+        const double temp = 26.8 + 0.45 * qSin(t / 140.0) + 0.04 * qSin(t / 7.0);
+        const double humi = 57.0 - 1.1 * qSin(t / 110.0) + 0.08 * qSin(t / 5.0);
+        const double press = 1009.2 + 0.7 * qSin(t / 220.0) + 0.03 * qSin(t / 9.0);
+        const double gas = 32.0 + 6.0 * qSin(t / 90.0) + (i > count * 3 / 4 ? 9.0 : 0.0);
+        const double co2 = 560.0 + 45.0 * qSin(t / 85.0) + (i > count * 2 / 3 ? 160.0 : 0.0);
+        const QByteArray line = QStringLiteral(
+            R"({"type":"sensor","ms":%1,"temp_c":%2,"humidity_pct":%3,"pressure_hpa":%4,"gas_kohm":%5,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":%7,"scd41_temp_c":%2,"scd41_humi_pct":%3,"scd41_present":true,"scd41_valid":true,"present":true,"sample":%6})")
+            .arg(now - (count - i) * 1000)
+            .arg(temp, 0, 'f', 2)
+            .arg(humi, 0, 'f', 2)
+            .arg(press, 0, 'f', 2)
+            .arg(gas, 0, 'f', 2)
+            .arg(i + 1)
+            .arg(qRound(co2))
+            .toUtf8();
+        onLineReceived(line);
+    }
+}
 void MainWindow::showSerialDemoSnapshot()
 {
     if (m_connectionMode != ConnectionMode::Serial)
@@ -1380,7 +1792,7 @@ void MainWindow::showSerialDemoSnapshot()
     updateConnectionUi(QStringLiteral("串口已连接 · COM12"), true, false, false, false);
     appendLog(QStringLiteral("串口已连接：COM12 · 115200 8N1"));
     onSerialLineReceived(QByteArrayLiteral(
-        R"(I (1269) services: OLF_JSON {"type":"sensor","ms":1269000,"temp_c":27.25,"humidity_pct":56.67,"pressure_hpa":1009.05,"gas_kohm":32.51,"valid":true,"gas_valid":true,"present":true,"chip_id":97,"variant_id":2,"sample":1269})"));
+        R"(I (1269) services: OLF_JSON {"type":"sensor","ms":1269000,"temp_c":27.25,"humidity_pct":56.67,"pressure_hpa":1009.05,"gas_kohm":32.51,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":612,"nh3_rs_kohm":22.1,"nh3_adc_mv":520,"nh3_valid":true,"nh3_warmup_ms":0,"present":true,"chip_id":97,"variant_id":2,"sample":1269})"));
 }
 
 void MainWindow::autoConnectSerial(const QString &portName, qint32 baudRate)
@@ -1429,6 +1841,8 @@ void MainWindow::resizeEvent(QResizeEvent *event)
         return;
     m_pendingScale = computeUiScale(event->size().width(), event->size().height());
     m_scaleTimer->start();
+    QTimer::singleShot(0, this, &MainWindow::updateKeypadGeometry);
+    updateLogTickerText();   // 宽度变了，省略号位置要重算
 }
 
 void MainWindow::showEvent(QShowEvent *event)
@@ -1438,6 +1852,7 @@ void MainWindow::showEvent(QShowEvent *event)
         return;
     const double scale = computeUiScale(width(), height());
     m_pendingScale = scale;
+    applySidebarWidth(m_sidebarCollapsed ? 0 : px(kSidebarWidth));
     if (qAbs(scale - m_uiScale) >= 0.015) {
         m_uiScale = scale;
         m_scaleGuard = true;
@@ -1446,8 +1861,71 @@ void MainWindow::showEvent(QShowEvent *event)
         m_scaleGuard = false;
     }
     syncSidebarSizes(false);
+    QTimer::singleShot(0, this, &MainWindow::updateKeypadGeometry);
 }
 
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != m_keypadOverlay)
+        return QMainWindow::eventFilter(watched, event);
+
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() != Qt::LeftButton)
+            return QMainWindow::eventFilter(watched, event);
+
+        m_keypadDragging = true;
+        m_keypadPressGlobalPos = mouse->globalPosition().toPoint();
+        m_keypadDragStartPos = m_keypadOverlay->pos();
+        m_keypadOverlay->setCursor(Qt::ClosedHandCursor);
+        m_keypadOverlay->grabMouse();
+        return true;
+    }
+
+    if (event->type() == QEvent::MouseMove && m_keypadDragging) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        QPoint target = m_keypadDragStartPos
+            + (mouse->globalPosition().toPoint() - m_keypadPressGlobalPos);
+        const QRect logRect = m_logView->geometry();
+        const int margin = px(8);
+        const int minX = logRect.left() + margin;
+        const int maxX = qMax(minX, logRect.right() - m_keypadOverlay->width() - margin);
+        const int minY = logRect.top() + margin;
+        const int maxY = qMax(minY, logRect.bottom() - m_keypadOverlay->height() - margin);
+        target.setX(qBound(minX, target.x(), maxX));
+        target.setY(qBound(minY, target.y(), maxY));
+        m_keypadOverlay->move(target);
+        return true;
+    }
+
+    if (event->type() == QEvent::MouseButtonRelease && m_keypadDragging) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() != Qt::LeftButton)
+            return QMainWindow::eventFilter(watched, event);
+
+        const QRect logRect = m_logView->geometry();
+        const int inset = px(28);
+        const int availableWidth = qMax(0, logRect.width() - m_keypadOverlay->width() - inset * 2);
+        const int availableHeight = qMax(0, logRect.height() - m_keypadOverlay->height() - inset * 2);
+        m_keypadRatioX = availableWidth > 0
+            ? qBound(0.0, double(m_keypadOverlay->x() - logRect.left() - inset) / availableWidth, 1.0)
+            : 0.0;
+        m_keypadRatioY = availableHeight > 0
+            ? qBound(0.0, double(m_keypadOverlay->y() - logRect.top() - inset) / availableHeight, 1.0)
+            : 0.0;
+        QSettings settings;
+        settings.setValue(QStringLiteral("ui/keypadRatioX"), m_keypadRatioX);
+        settings.setValue(QStringLiteral("ui/keypadRatioY"), m_keypadRatioY);
+
+        m_keypadDragging = false;
+        if (QWidget::mouseGrabber() == m_keypadOverlay)
+            m_keypadOverlay->releaseMouse();
+        m_keypadOverlay->setCursor(Qt::OpenHandCursor);
+        return true;
+    }
+
+    return QMainWindow::eventFilter(watched, event);
+}
 void MainWindow::applyPendingScale()
 {
     if (m_scaleGuard)
@@ -1462,6 +1940,7 @@ void MainWindow::applyPendingScale()
     syncSidebarSizes(false);
     m_scaleGuard = false;
     updateModeIndicator(false);
+    updateKeypadGeometry();
 }
 
 void MainWindow::applyScaleMetrics()
@@ -1515,11 +1994,7 @@ void MainWindow::applyScaleMetrics()
         if (button)
             button->setFixedSize(px(38), px(38));
     }
-    const QList<QPushButton *> railActions{m_railScan, m_railConnect, m_railClear};
-    for (QPushButton *button : railActions) {
-        if (button)
-            button->setFixedSize(px(38), px(38));
-    }
+
     if (m_statusDot) {
         m_statusDot->setFixedSize(px(12), px(12));
         if (!m_statusBaseColor.isEmpty()) {
@@ -1550,36 +2025,32 @@ void MainWindow::applyScaleMetrics()
     if (m_serialProgress)
         m_serialProgress->setFixedHeight(px(3));
 
-    if (m_rawJsonToggle)
-        m_rawJsonToggle->setFixedHeight(px(34));
-    if (m_autoScrollToggle)
-        m_autoScrollToggle->setFixedHeight(px(34));
+    if (m_connectionCard && !m_animatingSidebar)
+        applySidebarWidth(m_sidebarCollapsed ? 0 : px(kSidebarWidth));
+    updateKeypadGeometry();
+}
 
-    if (m_contentSplitter) {
-        m_contentSplitter->setHandleWidth(px(18));
-        m_contentSplitter->setMinimumWidth(0);
-    }
-    if (m_connectionCard)
-        m_connectionCard->setMaximumWidth(px(kSidebarWidth));
+// 直接把左侧面板设成某个宽度：0 就是收起（连分隔线一起隐藏）
+void MainWindow::applySidebarWidth(int width, bool adjustContent)
+{
+    if (!m_connectionCard)
+        return;
+
+    const int target = qMax(0, width);
+
+    m_connectionCard->setFixedWidth(target);
+    m_connectionCard->setVisible(target > 0);
+    if (m_sidebarDivider)
+        m_sidebarDivider->setVisible(target > 0);
+    if (m_connectionContent && adjustContent)
+        m_connectionContent->setFixedWidth(qMax(0, target));
+    QTimer::singleShot(0, this, &MainWindow::updateKeypadGeometry);
 }
 
 void MainWindow::syncSidebarSizes(bool animate)
 {
     Q_UNUSED(animate)
-    if (!m_contentSplitter || m_contentSplitter->count() < 2)
-        return;
-    const int total = m_contentSplitter->width();
-    if (total <= 0)
-        return;
-
-    const int handle = m_contentSplitter->handleWidth();
-    const int available = qMax(0, total - handle);
-    int width = m_sidebarCollapsed ? 0 : px(kSidebarWidth);
-    width = qBound(0, width, available);
-
-    m_scaleGuard = true;
-    m_contentSplitter->setSizes({width, qMax(0, available - width)});
-    m_scaleGuard = false;
+    applySidebarWidth(m_sidebarCollapsed ? 0 : px(kSidebarWidth));
 }
 
 // ------------------------------------------------------------ 侧栏折叠动画
@@ -1598,94 +2069,55 @@ void MainWindow::showPage(int index)
     for (int i = 0; i < m_tabButtons.size(); ++i)
         m_tabButtons.at(i)->setChecked(i == target);
     updateRailIcons();
+    updateLogTickerVisibility();
+    updateKeypadGeometry();
 }
-
-
 
 void MainWindow::animateSidebar(bool collapse, bool animate, bool persist)
 {
-    if (!m_contentSplitter || !m_connectionCard || !m_sidebarAnim || !m_sidebarOpacity)
+    if (!m_connectionCard || !m_sidebarAnim)
         return;
 
     m_sidebarAnim->stop();
     m_sidebarAnim->disconnect(this);
     m_animatingSidebar = false;
 
+
     m_sidebarCollapsed = collapse;
     if (persist)
         QSettings().setValue(QStringLiteral("ui/sidebarCollapsed"), collapse);
 
-    const int handle = m_contentSplitter->handleWidth();
-    const int total = m_contentSplitter->width();
-    const int available = qMax(0, total - handle);
-    const int from = m_contentSplitter->sizes().value(0);
-    const int to = qBound(0, collapse ? 0 : px(kSidebarWidth), available);
+    const int from = m_connectionCard->width();
+    const int to = collapse ? 0 : px(kSidebarWidth);
 
-    m_connectionCard->setVisible(true);
+    // 动画期间冻结内容宽度：面板只是被裁切，内容不跟着重排（这也是卡顿的主因之一）
+    if (m_connectionContent)
+        m_connectionContent->setFixedWidth(qMax(0, (collapse ? from : px(kSidebarWidth))));
 
-    // 动画期间冻结内容宽度：面板只是被裁切，内容不跟着重排
-    if (m_connectionContent) {
-        if (collapse) {
-            m_connectionContent->setFixedWidth(qMax(0, m_connectionContent->width()));
-        } else {
-            m_connectionContent->setFixedWidth(qMax(0, px(kSidebarWidth) - px(44)));
-        }
-    }
-
-    if (!animate || total <= 0) {
-        m_sidebarOpacity->setEnabled(false);
-        m_sidebarOpacity->setOpacity(1.0);
-        m_scaleGuard = true;
-        m_contentSplitter->setSizes({to, qMax(0, available - to)});
-        m_scaleGuard = false;
-        m_connectionCard->setVisible(true); // 宽度 0 但仍在，分隔条抓手可以用来拖回
-        if (m_connectionContent) {
-            m_connectionContent->setMinimumWidth(0);
-            m_connectionContent->setMaximumWidth(QWIDGETSIZE_MAX);
-        }
+    if (!animate || from == to) {
+        applySidebarWidth(to);
         updateSidebarToggle();
         return;
     }
 
-    m_sidebarOpacity->setEnabled(true);
-    m_sidebarOpacity->setOpacity(1.0);
+    m_animatingSidebar = true;
+    m_connectionCard->setVisible(true);
+    if (m_sidebarDivider)
+        m_sidebarDivider->setVisible(true);
 
-    connect(m_sidebarAnim, &QVariantAnimation::valueChanged, this,
-            [this, available, from, to, collapse](const QVariant &value) {
-        const int width = value.toInt();
-        m_scaleGuard = true;
-        m_contentSplitter->setSizes({width, qMax(0, available - width)});
-        m_scaleGuard = false;
-
-        const double span = double(to - from);
-        double progress = qFuzzyIsNull(span) ? 1.0 : (double(width - from) / span);
-        progress = qBound(0.0, progress, 1.0);
-
-        // 收窄过程中保持完全不透明，只在最后 20% 才淡出：看起来是整块滑进去，
-        // 而不是"缩到一半就没了"
-        const double fade = collapse ? qBound(0.0, (1.0 - progress) / 0.20, 1.0) : 1.0;
-        m_sidebarOpacity->setOpacity(fade * fade * (3.0 - 2.0 * fade));
+    connect(m_sidebarAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        applySidebarWidth(value.toInt(), false);
     });
 
     connect(m_sidebarAnim, &QVariantAnimation::finished, this, [this, collapse]() {
         m_animatingSidebar = false;
-        m_sidebarOpacity->setOpacity(1.0);
-        m_sidebarOpacity->setEnabled(false);
-        // 收起后不隐藏面板，只留 0 宽度：分隔条上的抓手还在，可以直接拖回来
-        m_connectionCard->setVisible(true);
-        if (m_connectionContent) {
-            // 动画结束解除冻结，让内容重新按面板宽度自然排布（避免文字被省略号截断）
-            m_connectionContent->setMinimumWidth(0);
-            m_connectionContent->setMaximumWidth(QWIDGETSIZE_MAX);
-        }
-        syncSidebarSizes(false);
+        applySidebarWidth(collapse ? 0 : px(kSidebarWidth));
         updateSidebarToggle();
     });
 
-    m_animatingSidebar = true;
     m_sidebarAnim->setStartValue(from);
     m_sidebarAnim->setEndValue(to);
-    m_sidebarAnim->setDuration(320);
+    m_sidebarAnim->setDuration(300);
     m_sidebarAnim->setEasingCurve(QEasingCurve::InOutCubic);
     m_sidebarAnim->start();
 }
@@ -1701,6 +2133,162 @@ void MainWindow::updateSidebarToggle()
     m_sidebarToggle->setToolTip(m_sidebarCollapsed
                                     ? QStringLiteral("展开左侧面板（Ctrl+B）")
                                     : QStringLiteral("收起左侧面板（Ctrl+B）"));
+}
+
+// ------------------------------------------------------------ WiFi 配置页
+
+void MainWindow::setWifiControlsEnabled(bool enabled)
+{
+    if (!m_wifiPage)
+        return;
+
+    m_wifiPage->setLinkConnected(enabled);
+    if (enabled && !m_wifiSsidFilled) {
+        // 首次连上时用本机 WiFi 名预填，省得手打
+        m_wifiSsidFilled = true;
+        m_wifiPage->fillLocalSsid();
+    }
+}
+
+void MainWindow::requestWifiStatus()
+{
+    // 只在链路真的可用时才问：刚切到"已连接"时 BLE 服务可能还没发现完
+    const QByteArray payload = QByteArrayLiteral("{\"cmd\":\"wifi_status\"}");
+    if (m_connectionMode == ConnectionMode::Ble) {
+        if (m_ble && m_ble->isReady())
+            m_ble->sendCommand(payload);
+    } else if (m_serial && m_serial->isOpen()) {
+        m_serial->sendCommand(payload);
+    }
+}
+
+bool MainWindow::sendDeviceCommand(const QJsonObject &command)
+{
+    const QByteArray payload = QJsonDocument(command).toJson(QJsonDocument::Compact);
+    if (m_connectionMode == ConnectionMode::Ble) {
+        if (m_ble && m_ble->isReady())
+            return m_ble->sendCommand(payload);
+    } else if (m_serial && m_serial->isOpen()) {
+        return m_serial->sendCommand(payload);
+    }
+    appendLog(QStringLiteral("设备未连接，命令没有发出去"));
+    return false;
+}
+
+void MainWindow::setControlButtonsEnabled(bool enabled)
+{
+    for (QPushButton *button : m_controlButtons) {
+        if (!button)
+            continue;
+        button->setEnabled(enabled);
+    }
+}
+
+void MainWindow::updateKeypadGeometry()
+{
+    if (!m_keypadOverlay || !m_keypadLayout || !m_logView)
+        return;
+
+    const int buttonSide = px(74);
+    const int padding = px(16);
+    const int spacing = px(10);
+    m_keypadLayout->setContentsMargins(padding, padding, padding, padding);
+    m_keypadLayout->setHorizontalSpacing(spacing);
+    m_keypadLayout->setVerticalSpacing(spacing);
+    for (QPushButton *button : m_controlButtons) {
+        if (button)
+            button->setFixedSize(buttonSide, buttonSide);
+    }
+
+    const int overlaySide = buttonSide * 2 + spacing + padding * 2;
+    m_keypadOverlay->setFixedSize(overlaySide, overlaySide);
+
+    const QRect logRect = m_logView->geometry();
+    const int inset = px(28);
+    const int availableWidth = qMax(0, logRect.width() - overlaySide - inset * 2);
+    const int availableHeight = qMax(0, logRect.height() - overlaySide - inset * 2);
+    const int x = logRect.left() + inset + qRound(availableWidth * m_keypadRatioX);
+    const int y = logRect.top() + inset + qRound(availableHeight * m_keypadRatioY);
+    m_keypadOverlay->move(x, y);
+    m_keypadOverlay->raise();
+}
+
+
+void MainWindow::onWifiApply(const QString &ssid, const QString &pass)
+{
+    QJsonObject command;
+    command.insert(QStringLiteral("cmd"), QStringLiteral("wifi"));
+    command.insert(QStringLiteral("ssid"), ssid);
+    command.insert(QStringLiteral("pass"), pass);
+    const QByteArray payload = QJsonDocument(command).toJson(QJsonDocument::Compact);
+
+    bool sent = false;
+    if (m_connectionMode == ConnectionMode::Ble) {
+        if (m_ble) sent = m_ble->sendCommand(payload);
+    } else if (m_serial) {
+        sent = m_serial->sendCommand(payload);
+    }
+
+    if (sent) {
+        if (m_wifiPage) m_wifiPage->setPending();
+        appendLog(QStringLiteral("WiFi 配置已下发（SSID：%1）").arg(ssid));
+    } else {
+        appendLog(QStringLiteral("WiFi 配置下发失败（SSID：%1）").arg(ssid));
+    }
+}
+
+void MainWindow::updateWifiStatus(const QJsonObject &object)
+{
+    const QString state = object.value(QStringLiteral("state")).toString();
+    const QString ssid = object.value(QStringLiteral("ssid")).toString();
+    const QString ip = object.value(QStringLiteral("ip")).toString();
+    const int rssi = object.value(QStringLiteral("rssi")).toInt();
+
+    if (m_wifiPage)
+        m_wifiPage->setDeviceStatus(state, ssid, ip, rssi);
+
+    QString text;
+    if (state == QStringLiteral("connected"))
+        text = QStringLiteral("已连接 %1 · %2").arg(ssid, ip);
+    else if (state == QStringLiteral("connecting"))
+        text = QStringLiteral("正在连接 %1…").arg(ssid);
+    else if (state == QStringLiteral("failed"))
+        text = QStringLiteral("连接失败，检查密码后重试");
+    else
+        text = QStringLiteral("设备未配置 WiFi");
+    appendLog(QStringLiteral("设备 WiFi 状态：%1").arg(text));
+}
+
+// ------------------------------------------------------------ 底部日志条
+
+void MainWindow::updateLogTickerText()
+{
+    if (!m_logTickerLabel)
+        return;
+
+    const QString text = m_lastLogLine.isEmpty()
+        ? QStringLiteral("等待设备数据…")
+        : m_lastLogLine;
+    const int available = qMax(120, m_logTickerLabel->width() - 4);
+    const QFontMetrics metrics(m_logTickerLabel->font());
+    m_logTickerLabel->setText(metrics.elidedText(text, Qt::ElideRight, available));
+    m_logTickerLabel->setToolTip(text);
+}
+
+void MainWindow::updateLogTickerVisibility()
+{
+    if (!m_logTicker || !m_pageStack)
+        return;
+    // 调试页本来就有完整日志，这里只服务监测 / WiFi 页
+    const bool visible = m_pageStack->currentIndex() != 0;
+    m_logTicker->setVisible(visible);
+    if (visible) {
+        updateLogTickerText();
+        if (m_logTickerTimer)
+            m_logTickerTimer->start();
+    } else if (m_logTickerTimer) {
+        m_logTickerTimer->stop();
+    }
 }
 
 void MainWindow::updateRailIcons()
@@ -1720,28 +2308,13 @@ void MainWindow::updateRailIcons()
         button->setIconSize(QSize(px(19), px(19)));
     }
 
-    if (m_railScan) {
-        m_railScan->setIcon(icon(QStringLiteral("rail_scan")));
-        m_railScan->setIconSize(QSize(px(19), px(19)));
-        m_railScan->setToolTip(m_connectionMode == ConnectionMode::Ble
-                                   ? QStringLiteral("扫描 BLE 设备")
-                                   : QStringLiteral("刷新串口"));
-    }
-
-    const bool bleReady = m_ble && m_ble->state() == BleClient::State::Ready;
-    const bool serialReady = m_serial && m_serial->isOpen();
-    const bool connected = m_connectionMode == ConnectionMode::Ble ? bleReady : serialReady;
-
-    if (m_railConnect) {
-        m_railConnect->setIcon(icon(connected ? QStringLiteral("rail_disconnect")
-                                             : QStringLiteral("rail_link")));
-        m_railConnect->setIconSize(QSize(px(19), px(19)));
-        m_railConnect->setToolTip(connected ? QStringLiteral("断开连接")
-                                            : QStringLiteral("连接设备"));
-    }
-    if (m_railClear) {
-        m_railClear->setIcon(icon(QStringLiteral("rail_clear")));
-        m_railClear->setIconSize(QSize(px(19), px(19)));
+    // 浮窗按键：阿里巴巴 Ant Design 线性图标，随主题换色
+    for (QPushButton *button : m_controlButtons) {
+        if (!button)
+            continue;
+        const QString key = button->property("keyName").toString();
+        button->setIcon(icon(QStringLiteral("key_%1").arg(key)));
+        button->setIconSize(QSize(px(27), px(27)));
     }
 }
 

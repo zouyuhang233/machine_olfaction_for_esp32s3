@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <QByteArray>
 #include <QObject>
@@ -23,6 +23,9 @@ public:
     qint32 baudRate() const;
 
     void openPort(const QString &portName, qint32 baudRate);
+
+    // 往串口写一行命令（WiFi 配置等），成功返回 true
+    bool sendCommand(const QByteArray &payload);
     void closePort();
 
 signals:

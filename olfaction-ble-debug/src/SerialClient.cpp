@@ -64,6 +64,28 @@ void SerialClient::openPort(const QString &portName, qint32 baudRate)
     emit logMessage(QStringLiteral("串口 %1 已打开，波特率 %2").arg(portName).arg(baudRate));
 }
 
+
+bool SerialClient::sendCommand(const QByteArray &payload)
+{
+    if (!m_port || !m_port->isOpen()) {
+        emit logMessage(QStringLiteral("串口未打开，命令没有发出去"));
+        return false;
+    }
+    QByteArray data = payload;
+    if (!data.endsWith('\n'))
+        data.append('\n');
+    const qint64 written = m_port->write(data);
+    if (written != data.size()) {
+        emit logMessage(QStringLiteral("串口写入不完整：%1/%2 字节").arg(written).arg(data.size()));
+        return false;
+    }
+    if (!m_port->waitForBytesWritten(500)) {
+        emit logMessage(QStringLiteral("串口写入超时（%1 字节未发出）").arg(m_port->bytesToWrite()));
+        return false;
+    }
+    emit logMessage(QStringLiteral("串口下发：%1").arg(QString::fromUtf8(payload).trimmed()));
+    return true;
+}
 void SerialClient::closePort()
 {
     if (!m_port->isOpen())
