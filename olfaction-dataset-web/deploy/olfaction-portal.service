@@ -1,0 +1,23 @@
+[Unit]
+Description=Olfaction Dataset Portal (科研数据集平台 API, port 3016)
+Documentation=https://zouyuhang.online/olfaction/
+After=network.target mysql.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/olfaction-portal
+# 复用 host-h5-relay 的数据库凭据（MYSQL_*）与 DATASET_TOKEN，密钥不落仓库
+EnvironmentFile=/opt/host-h5-relay/relay.env
+Environment=PORT=3016
+Environment=HOST=127.0.0.1
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/olfaction-portal/src/server.js
+Restart=always
+RestartSec=3
+User=root
+# 只允许写日志与临时目录
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

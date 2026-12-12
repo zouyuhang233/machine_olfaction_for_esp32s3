@@ -18,9 +18,9 @@
 
 ## 工具
 
+- [3D 科研官网与数据集 / 数据库平台](olfaction-dataset-web/README.md)（3D 展示首页、上位机下载、科研数据集与 MySQL 数据库管理）
 - [食物新鲜度 Web 控制台](食物新鲜度网页端/README.md)（H5：实时数据、曲线、检测记录与在线状态）
-- [BLE / 串口调试上位机](olfaction-ble-debug/README.md)
-- [Modbus 主站上位机（海信模组）](olfaction-host/README.md)
+- [BLE / 串口调试与采集上位机](olfaction-ble-debug/README.md)
 - [LVGL 设计工程](lvgl_ui/README.md)
 - [UI 仿真器](sim/)（免硬件预览界面）
 - [统一 ESP-IDF 构建/烧录脚本](tools/idf.ps1)

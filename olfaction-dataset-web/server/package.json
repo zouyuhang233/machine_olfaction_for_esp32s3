@@ -1,0 +1,20 @@
+{
+  "name": "olfaction-dataset-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "食物新鲜度科研数据集平台后端（Express + MySQL 8）",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=18.20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "mysql2": "^3.11.5"
+  }
+}
