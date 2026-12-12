@@ -4,6 +4,8 @@ idf_component_register(
         "src/services.c"
         "src/ble_debug.c"
         "src/cmd.c"
+        "src/wifi_station.c"
+        "src/cloud_relay.c"
     INCLUDE_DIRS "include"
     REQUIRES
         driver
@@ -19,4 +21,9 @@ idf_component_register(
         bt
         json
         esp_app_format
+        esp_wifi
+        esp_netif
+        esp_event
+        esp-tls
+        mbedtls
 )

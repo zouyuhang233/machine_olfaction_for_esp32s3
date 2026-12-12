@@ -21,7 +21,9 @@
 #include "settings_store.h"
 #include "ble_debug.h"
 #include "board_pins.h"
+#include "cloud_relay.h"
 #include "cmd.h"
+#include "wifi_station.h"
 
 static const char *TAG = "services";
 
@@ -130,6 +132,12 @@ bool history_capture_current(void)
     xSemaphoreGive(s_history_lock);
     ESP_LOGI(TAG, "历史记录新增: #%lu，共 %u 条",
              (unsigned long)sequence, (unsigned)count);
+
+    aux_gas_data_t aux;
+    aux_gas_get(&aux);
+    cloud_relay_notify_local_session(d.temp, d.humi, d.press, d.rs,
+                                     aux.scd41.present && aux.scd41.valid,
+                                     aux.scd41.co2_ppm, d.heat_stable);
     return true;
 }
 
@@ -453,6 +461,13 @@ void services_init(void)
     cmd_init();
     ble_debug_init();
     ble_debug_set_enabled(settings_get()->ble_enabled);
+    if (settings_get()->wifi_enabled) {
+        esp_err_t werr = wifi_station_init();
+        if (werr != ESP_OK) {
+            ESP_LOGW(TAG, "Wi-Fi 初始化失败: %s", esp_err_to_name(werr));
+        }
+    }
+    (void)cloud_relay_init();
 
     if (s_sensor_lock == NULL) {
         ESP_LOGE(TAG, "传感器缓存互斥锁创建失败");
@@ -579,12 +594,12 @@ void net_wifi_set_enabled(bool en)
     }
     s->wifi_enabled = en;
     settings_save();
+    (void)wifi_station_set_enabled(en);
 }
 
 bool net_wifi_connected(void)
 {
-    /* 真实 Wi-Fi 协议接入前不得伪造成已连接。 */
-    return false;
+    return wifi_station_is_connected();
 }
 
 const char *net_wifi_status_text(void)
@@ -593,25 +608,33 @@ const char *net_wifi_status_text(void)
     if (!s->wifi_enabled) {
         return "已关闭";
     }
-    if (!net_wifi_connected()) {
-        return "连接中";
+    if (wifi_station_is_connected()) {
+        return cloud_relay_is_connected() ? "已连云端" : "已连接";
     }
-    return "已连接";
+    const char *ssid = wifi_station_ssid();
+    return (ssid != NULL && ssid[0] != '\0') ? "连接中" : "未配置";
 }
 
 const char *net_wifi_ssid(void)
 {
-    return "HomeWiFi";
+    const char *ssid = wifi_station_ssid();
+    return (ssid != NULL && ssid[0] != '\0') ? ssid : "未配置";
 }
 
 const char *net_ip(void)
 {
-    return net_wifi_connected() ? "192.168.1.42" : "0.0.0.0";
+    return wifi_station_ip();
 }
 
 uint8_t net_wifi_signal(void)
 {
-    return net_wifi_connected() ? 80 : 0;
+    if (!wifi_station_is_connected()) {
+        return 0;
+    }
+    int rssi = wifi_station_rssi();
+    if (rssi <= -100) return 0;
+    if (rssi >= -50) return 100;
+    return (uint8_t)(2 * (rssi + 100));
 }
 
 bool net_ble_enabled(void)

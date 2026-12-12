@@ -8,6 +8,7 @@
 #include "board_pins.h"
 #include "buttons.h"
 #include "cJSON.h"
+#include "cloud_relay.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -15,14 +16,15 @@
 #include "freertos/task.h"
 #include "i2c_bus.h"
 #include "scd41.h"
+#include "wifi_station.h"
 
 static const char *TAG = "cmd";
 
 #define CMD_UART           UART_NUM_0
 #define CMD_UART_RX_BUF    1024
-#define CMD_LINE_MAX       192
+#define CMD_LINE_MAX       320
 #define CMD_QUEUE_LEN      8
-#define CMD_WORKER_STACK   4096
+#define CMD_WORKER_STACK   5120
 #define CMD_WORKER_PRIO    3
 #define CMD_UART_STACK     3072
 #define CMD_UART_PRIO      3
@@ -150,19 +152,34 @@ static void handle_aux(void)
     cJSON_Delete(obj);
 }
 
-static void handle_wifi_status(void)
+static void send_raw_line(const char *raw)
 {
-    cJSON *obj = cJSON_CreateObject();
-    if (obj == NULL) {
+    if (raw == NULL || raw[0] == '\0') {
         return;
     }
-    cJSON_AddStringToObject(obj, "type", "wifi");
-    cJSON_AddStringToObject(obj, "state", "idle");
-    cJSON_AddStringToObject(obj, "ssid", "");
-    cJSON_AddStringToObject(obj, "ip", "0.0.0.0");
-    cJSON_AddNumberToObject(obj, "rssi", 0);
-    send_json_obj(obj);
-    cJSON_Delete(obj);
+    ble_debug_send_line(raw);
+    ESP_LOGI(TAG, "OLF_JSON %s", raw);
+}
+
+static void handle_wifi_status(void)
+{
+    char buf[256];
+    wifi_station_status_json(buf, sizeof(buf));
+    send_raw_line(buf);
+}
+
+static void handle_relay_status(void)
+{
+    char buf[288];
+    cloud_relay_status_json(buf, sizeof(buf));
+    send_raw_line(buf);
+}
+
+static void on_wifi_status_changed(void)
+{
+    cloud_relay_on_wifi_changed();
+    /* 通过命令队列异步推送，避免在 Wi-Fi 事件回调里直接操作 BLE/日志 */
+    (void)cmd_submit_line("{\"cmd\":\"wifi_status\"}");
 }
 
 static void handle_line(const char *line)
@@ -201,6 +218,30 @@ static void handle_line(const char *line)
         handle_aux();
     } else if (cmd != NULL && strcmp(cmd, "wifi_status") == 0) {
         handle_wifi_status();
+    } else if (cmd != NULL && (strcmp(cmd, "wifi") == 0 || strcmp(cmd, "wifi_set") == 0)) {
+        const char *ssid = json_str(root, "ssid");
+        const char *pass = json_str(root, "pass");
+        if (ssid == NULL || ssid[0] == '\0') {
+            reply_ack(false, "wifi", "missing_ssid");
+        } else {
+            const esp_err_t err = wifi_station_apply(ssid, pass ? pass : "");
+            reply_ack(err == ESP_OK, "wifi", err == ESP_OK ? "connecting" : esp_err_to_name(err));
+            handle_wifi_status();
+        }
+    } else if (cmd != NULL && strcmp(cmd, "relay_status") == 0) {
+        handle_relay_status();
+    } else if (cmd != NULL && strcmp(cmd, "relay_set") == 0) {
+        const char *token = json_str(root, "token");
+        const char *host = json_str(root, "host");
+        const char *path = json_str(root, "path");
+        const cJSON *port_item = cJSON_GetObjectItemCaseSensitive(root, "port");
+        uint16_t port = 0;
+        if (cJSON_IsNumber(port_item) && port_item->valueint > 0 && port_item->valueint <= 65535) {
+            port = (uint16_t)port_item->valueint;
+        }
+        const esp_err_t err = cloud_relay_set_config(token, host, port, path);
+        reply_ack(err == ESP_OK, "relay_set", err == ESP_OK ? "saved" : esp_err_to_name(err));
+        handle_relay_status();
     } else {
         reply_ack(false, cmd ? cmd : "", "unsupported_cmd");
     }
@@ -286,7 +327,8 @@ void cmd_init(void)
         return;
     }
     s_inited = true;
-    ESP_LOGI(TAG, "async command channel ready (button / ping / i2c_scan / aux)");
+    wifi_station_set_status_cb(on_wifi_status_changed);
+    ESP_LOGI(TAG, "async command channel ready (button / ping / i2c_scan / aux / wifi / relay)");
 }
 
 void cmd_start_serial_rx(void)
