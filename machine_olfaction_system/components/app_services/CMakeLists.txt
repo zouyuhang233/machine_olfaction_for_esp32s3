@@ -3,6 +3,7 @@ idf_component_register(
         "src/settings_store.c"
         "src/services.c"
         "src/ble_debug.c"
+        "src/cmd.c"
     INCLUDE_DIRS "include"
     REQUIRES
         driver
@@ -10,10 +11,12 @@ idf_component_register(
         esp_timer
         esp_hw_support
         bsp
+        buttons
         bme690
         i2c_bus
         scd41
         mq137
         bt
+        json
         esp_app_format
 )

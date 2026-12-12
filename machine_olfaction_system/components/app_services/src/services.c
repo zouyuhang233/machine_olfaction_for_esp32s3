@@ -21,6 +21,7 @@
 #include "settings_store.h"
 #include "ble_debug.h"
 #include "board_pins.h"
+#include "cmd.h"
 
 static const char *TAG = "services";
 
@@ -449,6 +450,7 @@ void services_init(void)
     s_aux_lock = xSemaphoreCreateMutex();
     history_init();
     audio_init();
+    cmd_init();
     ble_debug_init();
     ble_debug_set_enabled(settings_get()->ble_enabled);
 

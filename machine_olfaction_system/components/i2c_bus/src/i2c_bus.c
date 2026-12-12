@@ -209,3 +209,40 @@ esp_err_t i2c_bus_read_reg(uint8_t addr, uint8_t reg,
 {
     return i2c_bus_write_read(addr, &reg, 1, data, len, timeout);
 }
+
+esp_err_t i2c_bus_scan(uint8_t *addrs, size_t max, size_t *count)
+{
+    if (count == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *count = 0;
+
+    esp_err_t err = i2c_bus_init();
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = bus_take(pdMS_TO_TICKS(2000));
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    for (uint8_t addr = 0x08; addr < 0x78; ++addr) {
+        i2c_cmd_handle_t cmd = i2c_cmd_link_create();
+        if (cmd == NULL) {
+            err = ESP_ERR_NO_MEM;
+            break;
+        }
+        i2c_master_start(cmd);
+        i2c_master_write_byte(cmd, (addr << 1) | I2C_MASTER_WRITE, true);
+        i2c_master_stop(cmd);
+        const esp_err_t probe = i2c_master_cmd_begin(PORT, cmd, pdMS_TO_TICKS(20));
+        i2c_cmd_link_delete(cmd);
+
+        if (probe == ESP_OK && addrs != NULL && *count < max) {
+            addrs[(*count)++] = addr;
+        }
+    }
+
+    bus_give();
+    return err;
+}

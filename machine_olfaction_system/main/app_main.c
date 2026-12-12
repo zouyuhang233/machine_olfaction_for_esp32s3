@@ -12,6 +12,7 @@
 #include "services.h"
 #include "settings_store.h"
 #include "app_ui.h"
+#include "cmd.h"
 
 static const char *TAG = "app";
 
@@ -27,6 +28,7 @@ void app_main(void)
     services_init();
     ESP_ERROR_CHECK(app_ui_init());
     ESP_ERROR_CHECK(lvgl_port_start());
+    cmd_start_serial_rx();
 
     bsp_backlight_set(settings_get()->brightness);
     ESP_LOGI(TAG, "应用 UI 已启动");

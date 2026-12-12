@@ -49,6 +49,9 @@ esp_err_t i2c_bus_read_reg(uint8_t addr, uint8_t reg,
                            uint8_t *data, size_t len,
                            TickType_t timeout);
 
+/** 扫描 I²C 总线 0x08–0x77，返回应答的 7 位地址列表。 */
+esp_err_t i2c_bus_scan(uint8_t *addrs, size_t max, size_t *count);
+
 #ifdef __cplusplus
 }
 #endif

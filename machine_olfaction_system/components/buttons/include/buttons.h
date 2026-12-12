@@ -37,6 +37,9 @@ bool buttons_poll(button_id_t *out);
 /** 取消左右键当前的按住连发状态（用于息屏唤醒后避免误滚动）。 */
 void buttons_cancel_repeat(void);
 
+/** 线程安全地注入一次虚拟按键按下事件（供 BLE / 串口遥控使用）。 */
+bool buttons_inject(button_id_t id);
+
 #ifdef __cplusplus
 }
 #endif

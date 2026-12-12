@@ -15,6 +15,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "cmd.h"
 #include "services.h"
 
 static const char *TAG = "ble_debug";
@@ -53,12 +54,13 @@ static int ble_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
         return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        char command[64] = {0};
+        char command[192] = {0};
         uint16_t len = 0;
         int rc = ble_hs_mbuf_to_flat(ctxt->om, command, sizeof(command) - 1, &len);
         if (rc != 0) return BLE_ATT_ERR_UNLIKELY;
         command[len] = '\0';
         ESP_LOGI(TAG, "BLE RX: %s", command);
+        (void)cmd_submit_line(command);
         return 0;
     }
     ESP_LOGW(TAG, "BLE RX: unexpected access op=%d attr=%u",
@@ -306,4 +308,26 @@ bool ble_debug_is_connected(void)
 const char *ble_debug_device_name(void)
 {
     return BLE_DEBUG_DEVICE_NAME;
+}
+
+void ble_debug_send_line(const char *line)
+{
+    if (line == NULL || line[0] == '\0') {
+        return;
+    }
+    size_t len = strlen(line);
+    if (line[len - 1] == '\n') {
+        ble_send_line(line);
+        return;
+    }
+    char buf[384];
+    if (len + 2 <= sizeof(buf)) {
+        memcpy(buf, line, len);
+        buf[len] = '\n';
+        buf[len + 1] = '\0';
+        ble_send_line(buf);
+    } else {
+        ble_send_line(line);
+        ble_send_line("\n");
+    }
 }

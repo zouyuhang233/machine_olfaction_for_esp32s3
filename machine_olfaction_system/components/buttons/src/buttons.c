@@ -6,10 +6,13 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
 
 #define DEBOUNCE_US        12000
 #define REPEAT_DELAY_US    300000
 #define REPEAT_PERIOD_US    70000
+#define INJECT_QUEUE_LEN   16
 
 static const char *TAG = "buttons";
 
@@ -20,6 +23,11 @@ static bool s_raw[BTN_COUNT];
 static bool s_stable[BTN_COUNT];
 static int64_t s_changed_us[BTN_COUNT];
 static int64_t s_next_repeat_us[BTN_COUNT];
+
+static portMUX_TYPE s_inject_mux = portMUX_INITIALIZER_UNLOCKED;
+static button_id_t s_inject_ring[INJECT_QUEUE_LEN];
+static uint8_t s_inject_head;
+static uint8_t s_inject_tail;
 
 static bool repeats(button_id_t id)
 {
@@ -49,10 +57,48 @@ void buttons_init(void)
         s_changed_us[i] = now;
         s_next_repeat_us[i] = 0;
     }
+    portENTER_CRITICAL(&s_inject_mux);
+    s_inject_head = 0;
+    s_inject_tail = 0;
+    portEXIT_CRITICAL(&s_inject_mux);
+}
+
+bool buttons_inject(button_id_t id)
+{
+    if ((unsigned)id >= (unsigned)BTN_COUNT) {
+        return false;
+    }
+    bool pushed = false;
+    portENTER_CRITICAL(&s_inject_mux);
+    uint8_t next = (uint8_t)((s_inject_head + 1U) % INJECT_QUEUE_LEN);
+    if (next != s_inject_tail) {
+        s_inject_ring[s_inject_head] = id;
+        s_inject_head = next;
+        pushed = true;
+    }
+    portEXIT_CRITICAL(&s_inject_mux);
+    return pushed;
 }
 
 bool buttons_poll_event(button_event_t *out)
 {
+    button_id_t injected = BTN_LEFT;
+    bool has_injected = false;
+    portENTER_CRITICAL(&s_inject_mux);
+    if (s_inject_tail != s_inject_head) {
+        injected = s_inject_ring[s_inject_tail];
+        s_inject_tail = (uint8_t)((s_inject_tail + 1U) % INJECT_QUEUE_LEN);
+        has_injected = true;
+    }
+    portEXIT_CRITICAL(&s_inject_mux);
+    if (has_injected) {
+        if (out != NULL) {
+            out->id = injected;
+            out->repeat = false;
+        }
+        return true;
+    }
+
     const int64_t now = esp_timer_get_time();
     for (int i = 0; i < BTN_COUNT; i++) {
         const bool raw = (gpio_get_level(s_pins[i]) == 0);  /* 按下 = 低 */

@@ -170,3 +170,12 @@ bool buttons_poll(button_id_t *out)
     }
     return true;
 }
+
+bool buttons_inject(button_id_t id)
+{
+    if ((unsigned)id >= (unsigned)BTN_COUNT) {
+        return false;
+    }
+    push(id, false);
+    return true;
+}
