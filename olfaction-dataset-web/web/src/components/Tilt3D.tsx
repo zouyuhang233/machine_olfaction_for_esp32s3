@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 
 type Props = {
@@ -9,62 +9,69 @@ type Props = {
 };
 
 /**
- * 3D 透视倾斜 + 镜面高光追踪容器
- * 用于上位机显示器舞台、iPhone 3D 展示机身、Bento 技术卡片
+ * 3D 透视倾斜 + 镜面高光追踪容器（零 React 重渲染版）
  */
 export function Tilt3D({ children, className = '', maxTilt = 9, glare = true }: Props) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [style, setStyle] = useState({
-    rx: 0,
-    ry: 0,
-    gx: 50,
-    gy: 50,
-    active: false,
-  });
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const glareRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef(0);
+
+  useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = ref.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const px = (e.clientX - r.left) / Math.max(1, r.width);
-    const py = (e.clientY - r.top) / Math.max(1, r.height);
-    const ry = (px - 0.5) * maxTilt * 2;
-    const rx = (0.5 - py) * maxTilt * 2;
-    setStyle({ rx, ry, gx: px * 100, gy: py * 100, active: true });
+    const wrap = wrapRef.current;
+    const inner = innerRef.current;
+    if (!wrap || !inner) return;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      const r = wrap.getBoundingClientRect();
+      const px = (clientX - r.left) / Math.max(1, r.width);
+      const py = (clientY - r.top) / Math.max(1, r.height);
+      const ry = (px - 0.5) * maxTilt * 2;
+      const rx = (0.5 - py) * maxTilt * 2;
+      inner.style.transform = `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) scale3d(1.012, 1.012, 1.012)`;
+      if (glareRef.current) {
+        glareRef.current.style.opacity = '1';
+        glareRef.current.style.background = `radial-gradient(circle at ${(px * 100).toFixed(1)}% ${(py * 100).toFixed(1)}%, rgba(255,255,255,0.16) 0%, rgba(16,185,129,0.06) 28%, transparent 62%)`;
+      }
+    });
   };
 
   const onLeave = () => {
-    setStyle((prev) => ({ ...prev, rx: 0, ry: 0, active: false }));
+    cancelAnimationFrame(rafRef.current);
+    if (innerRef.current) {
+      innerRef.current.style.transform = 'rotateX(0deg) rotateY(0deg) scale3d(1, 1, 1)';
+    }
+    if (glareRef.current) {
+      glareRef.current.style.opacity = '0';
+    }
   };
 
   return (
     <div
-      ref={ref}
+      ref={wrapRef}
       onPointerMove={onMove}
       onPointerLeave={onLeave}
       className={`tilt-3d-wrap ${className}`}
-      style={{
-        perspective: '1300px',
-      }}
+      style={{ perspective: '1300px' }}
     >
       <div
+        ref={innerRef}
         className="relative h-full w-full transition-transform duration-300 ease-out will-change-transform"
         style={{
           transformStyle: 'preserve-3d',
-          transform: `rotateX(${style.rx.toFixed(2)}deg) rotateY(${style.ry.toFixed(2)}deg) scale3d(${
-            style.active ? '1.012, 1.012, 1.012' : '1, 1, 1'
-          })`,
+          transform: 'rotateX(0deg) rotateY(0deg) scale3d(1, 1, 1)',
         }}
       >
         {children}
         {glare ? (
           <div
+            ref={glareRef}
             aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-[inherit] transition-opacity duration-300"
-            style={{
-              opacity: style.active ? 1 : 0,
-              background: `radial-gradient(circle at ${style.gx}% ${style.gy}%, rgba(255,255,255,0.16) 0%, rgba(16,185,129,0.06) 28%, transparent 62%)`,
-            }}
+            className="pointer-events-none absolute inset-0 rounded-[inherit] opacity-0 transition-opacity duration-300"
           />
         ) : null}
       </div>

@@ -218,12 +218,12 @@ export function Home() {
 
   useGSAP(
     () => {
-      // 首屏入场交错动效
+      // 首屏轻快入场（不与页面级切入动画冲突，避免延迟发沉）
       gsap.from('.hero-in', {
-        y: 28,
+        y: 16,
         opacity: 0,
-        duration: 0.85,
-        stagger: 0.1,
+        duration: 0.55,
+        stagger: 0.06,
         ease: 'power3.out',
         clearProps: 'transform,opacity',
       });
@@ -286,23 +286,28 @@ export function Home() {
   return (
     <div ref={rootRef} className="relative overflow-x-clip">
       {/* ====================================================================
-          1 · 首屏 Hero：少字大视觉 + 动态极光 + Three.js 3D 传感核心
+          1 · 首屏 Hero：全幅无边界 3D 沉浸式舞台 + 悬浮液态玻璃遥测
          ==================================================================== */}
-      <section className="hero-stage-bg relative">
-        {/* 动态呼吸极光球 + 极淡科技暗格 */}
-        <div
-          aria-hidden
-          className="aurora-orb absolute -left-24 top-10 h-[360px] w-[360px] rounded-full bg-cyan/[0.12] blur-[110px]"
-        />
-        <div
-          aria-hidden
-          className="aurora-orb--slow absolute right-0 top-16 h-[420px] w-[420px] rounded-full bg-emerald/[0.14] blur-[120px]"
-        />
+      <section className="hero-stage-bg relative -mt-[68px] overflow-x-clip pt-[68px]">
+        {/* 零 filter:blur 损耗的纯径向极光 + 极淡科技暗格 */}
+        <div aria-hidden className="aurora-orb hero-orb-cyan absolute -left-24 top-10 h-[420px] w-[420px]" />
+        <div aria-hidden className="aurora-orb--slow hero-orb-emerald absolute right-0 top-12 h-[500px] w-[500px]" />
         <div className="grid-veil pointer-events-none absolute inset-0 opacity-75" />
 
-        <div className="relative mx-auto grid max-w-[1160px] grid-cols-1 items-center gap-8 px-5 pb-16 pt-8 sm:px-6 lg:min-h-[650px] lg:grid-cols-12 lg:pb-20 lg:pt-10">
+        {/* 全幅无边界 Three.js 3D 画布：铺满整个 Hero 宽与高，零方框裁切 */}
+        <div className="absolute inset-0 z-0">
+          <HeroOlfactionScene className="h-full w-full" online={online} desktopOffsetRatio={0.21} />
+        </div>
+
+        {/* 底部柔和羽化融入页面背景，不截断 3D 粒子 */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-24 bg-gradient-to-t from-canvas via-canvas/45 to-transparent"
+        />
+
+        <div className="pointer-events-none relative z-10 mx-auto grid max-w-[1160px] grid-cols-1 items-center gap-8 px-5 pb-16 pt-10 sm:px-6 lg:min-h-[670px] lg:grid-cols-12 lg:pb-20 lg:pt-12">
           {/* 左：论文题目主标题 + 双扫光主按钮 */}
-          <div className="relative z-10 lg:col-span-6">
+          <div className="lg:col-span-6">
             <h1 className="hero-in text-[28px] font-semibold leading-[1.24] tracking-[-0.025em] text-ink sm:text-[34px] lg:text-[38px]">
               <span className="block">基于 ESP32-S3 端侧智能的</span>
               <span className="text-chrome mt-1.5 block">食物新鲜度检测系统设计与实现</span>
@@ -312,7 +317,7 @@ export function Home() {
               BME690 · SCD41 · MQ137 三路融合与温度调制感知
             </p>
 
-            <div className="hero-in mt-9 flex flex-wrap items-center gap-3.5">
+            <div className="hero-in pointer-events-auto mt-9 flex flex-wrap items-center gap-3.5">
               <a
                 href="#desktop-host"
                 className="btn btn-primary btn-sheen h-12 rounded-full px-6 text-[14px] shadow-[0_16px_38px_-12px_rgba(16,185,129,0.88)]"
@@ -333,41 +338,39 @@ export function Home() {
             </div>
           </div>
 
-          {/* 右：超大 Three.js 3D 传感核心舞台 + 悬浮液态玻璃实时遥测胶囊 */}
-          <div className="relative lg:col-span-6">
-            <div className="group relative h-[410px] w-full sm:h-[500px] lg:h-[560px]">
-              <HeroOlfactionScene className="h-full w-full" online={online} />
-
-              <div className="glass-3d pointer-events-none absolute right-2 top-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] text-muted opacity-75 transition group-hover:opacity-100">
+          {/* 右：开放式 3D 交互区（无边框容器）+ 底部悬浮液态玻璃实时遥测胶囊 */}
+          <div className="relative flex min-h-[360px] flex-col justify-between sm:min-h-[440px] lg:col-span-6 lg:min-h-[540px]">
+            <div className="flex justify-end pt-2">
+              <div className="glass-3d inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] text-muted opacity-80">
                 <Sparkles size={12} className="text-emerald" />
-                拖拽旋转 360°
+                任意处拖拽旋转 360°
+              </div>
+            </div>
+
+            {/* 悬浮实时数字胶囊（纯数字，少文字） */}
+            <div className="pointer-events-auto glass-3d mx-auto flex w-full max-w-[520px] flex-wrap items-center justify-between gap-x-5 gap-y-2 rounded-full px-5 py-3 text-[13px]">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    online ? 'bg-emerald shadow-[0_0_10px_#10b981]' : 'bg-faint'
+                  }`}
+                />
+                <span className="font-medium text-ink">{online ? '实时在线' : '离线'}</span>
               </div>
 
-              {/* 悬浮实时数字胶囊（纯数字，少文字） */}
-              <div className="glass-3d absolute inset-x-2 bottom-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-full px-5 py-3 text-[13px] sm:inset-x-6">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      online ? 'bg-emerald shadow-[0_0_10px_#10b981]' : 'bg-faint'
-                    }`}
-                  />
-                  <span className="font-medium text-ink">{online ? '实时在线' : '离线'}</span>
-                </div>
-
-                <div className="tnum flex flex-wrap items-center gap-x-5 gap-y-1 text-muted">
-                  <span>
-                    Rs <strong className="font-semibold text-emerald">{snap?.gas_kohm != null ? `${fmtNum(snap.gas_kohm, 1)} kΩ` : '--'}</strong>
-                  </span>
-                  <span>
-                    CO₂ <strong className="font-semibold text-cyan">{snap?.co2_ppm != null ? `${fmtNum(snap.co2_ppm, 0)} ppm` : '--'}</strong>
-                  </span>
-                  <span>
-                    <strong className="font-semibold text-ink">{snap?.temp_c != null ? `${fmtNum(snap.temp_c, 1)} °C` : '--'}</strong>
-                  </span>
-                  <span>
-                    <strong className="font-semibold text-ink">{snap?.humidity_pct != null ? `${fmtNum(snap.humidity_pct, 0)}%` : '--'}</strong>
-                  </span>
-                </div>
+              <div className="tnum flex flex-wrap items-center gap-x-5 gap-y-1 text-muted">
+                <span>
+                  Rs <strong className="font-semibold text-emerald">{snap?.gas_kohm != null ? `${fmtNum(snap.gas_kohm, 1)} kΩ` : '--'}</strong>
+                </span>
+                <span>
+                  CO₂ <strong className="font-semibold text-cyan">{snap?.co2_ppm != null ? `${fmtNum(snap.co2_ppm, 0)} ppm` : '--'}</strong>
+                </span>
+                <span>
+                  <strong className="font-semibold text-ink">{snap?.temp_c != null ? `${fmtNum(snap.temp_c, 1)} °C` : '--'}</strong>
+                </span>
+                <span>
+                  <strong className="font-semibold text-ink">{snap?.humidity_pct != null ? `${fmtNum(snap.humidity_pct, 0)}%` : '--'}</strong>
+                </span>
               </div>
             </div>
           </div>
@@ -388,7 +391,7 @@ export function Home() {
         >
           <div
             aria-hidden
-            className="aurora-orb absolute -left-24 -top-24 h-72 w-72 rounded-full bg-emerald/[0.15] blur-[100px]"
+            className="aurora-orb hero-orb-emerald absolute -left-24 -top-24 h-80 w-80"
           />
 
           <div className="relative grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-10">
@@ -512,14 +515,14 @@ export function Home() {
           maxTilt={2}
           innerClassName="relative overflow-hidden px-6 py-8 sm:px-12 sm:py-9"
         >
-          {/* 舞台内动态极光 */}
+          {/* 舞台内动态极光（纯径向渐变零 blur 损耗） */}
           <div
             aria-hidden
-            className="aurora-orb absolute -right-24 -top-24 h-72 w-72 rounded-full bg-cyan/[0.18] blur-[95px]"
+            className="aurora-orb hero-orb-cyan absolute -right-24 -top-24 h-80 w-80"
           />
           <div
             aria-hidden
-            className="aurora-orb--slow absolute -bottom-24 left-12 h-64 w-64 rounded-full bg-emerald/[0.14] blur-[95px]"
+            className="aurora-orb--slow hero-orb-emerald absolute -bottom-24 left-12 h-72 w-72"
           />
 
           <div className="relative grid grid-cols-1 items-center gap-8 lg:grid-cols-12">

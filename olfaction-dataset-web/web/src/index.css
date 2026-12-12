@@ -262,21 +262,131 @@ body {
 }
 
 .glass-nav {
-  background: linear-gradient(180deg, rgb(var(--c-panel) / 0.78), rgb(var(--c-canvas) / 0.72));
-  backdrop-filter: saturate(190%) blur(24px);
-  -webkit-backdrop-filter: saturate(190%) blur(24px);
+  background: linear-gradient(180deg, rgb(var(--c-panel) / 0.8), rgb(var(--c-canvas) / 0.74));
+  backdrop-filter: saturate(175%) blur(18px);
+  -webkit-backdrop-filter: saturate(175%) blur(18px);
   border: 1px solid rgb(var(--c-line) / 0.12);
   box-shadow:
     inset 0 1px 0 0 rgb(255 255 255 / 0.12),
-    0 18px 42px -22px rgba(0, 0, 0, 0.72);
+    0 14px 36px -22px rgba(0, 0, 0, 0.65);
+  transform: translateZ(0);
+  transition: box-shadow 260ms ease, border-color 260ms ease, background-color 260ms ease;
+}
+
+.glass-nav--scrolled {
+  border-color: rgb(var(--c-line) / 0.16);
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.14),
+    0 20px 44px -20px rgba(0, 0, 0, 0.82);
 }
 
 :root[data-theme='light'] .glass-nav {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88), rgba(248, 250, 252, 0.78));
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(248, 250, 252, 0.82));
   border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow:
     inset 0 1px 0 0 rgba(255, 255, 255, 0.95),
-    0 16px 36px -22px rgba(15, 23, 42, 0.22);
+    0 14px 34px -22px rgba(15, 23, 42, 0.2);
+}
+
+:root[data-theme='light'] .glass-nav--scrolled {
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.98),
+    0 20px 40px -20px rgba(15, 23, 42, 0.28);
+}
+
+/* 顶部 Tab 栏液态玻璃弹簧滑块 + 悬停微光底托 */
+.nav-pill-indicator {
+  background: linear-gradient(180deg, rgb(var(--c-line) / 0.15), rgb(var(--c-line) / 0.09));
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
+    0 4px 14px -6px rgba(0, 0, 0, 0.35);
+  will-change: transform, width, opacity;
+}
+
+:root[data-theme='light'] .nav-pill-indicator {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(241, 245, 249, 0.88));
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 1),
+    0 2px 10px -3px rgba(15, 23, 42, 0.16),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+.nav-pill-indicator--animated {
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.nav-hover-indicator {
+  background: rgb(var(--c-line) / 0.055);
+  will-change: transform, width, opacity;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
+}
+
+/* 方向感知纯 GPU 合成层页面切换动效（仅 transform + opacity，零重排） */
+.page-stage {
+  will-change: transform, opacity;
+}
+
+@keyframes page-in-right {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 4px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes page-in-left {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, 4px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes page-in-fade {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.page-enter-right {
+  animation: page-in-right 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.page-enter-left {
+  animation: page-in-left 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.page-enter-fade {
+  animation: page-in-fade 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 零 filter:blur 损耗的纯径向渐变极光球 */
+.hero-orb-cyan {
+  background: radial-gradient(circle, rgb(var(--c-cyan) / 0.18) 0%, rgb(var(--c-cyan) / 0.05) 42%, transparent 70%);
+  border-radius: 999px;
+}
+
+.hero-orb-emerald {
+  background: radial-gradient(circle, rgb(var(--c-emerald) / 0.2) 0%, rgb(var(--c-emerald) / 0.06) 44%, transparent 72%);
+  border-radius: 999px;
 }
 
 /* ============================================================
@@ -292,12 +402,12 @@ body {
 .liquid-glass {
   background: linear-gradient(
     152deg,
-    rgb(var(--c-panel) / 0.84) 0%,
-    rgb(var(--c-raised) / 0.56) 55%,
-    rgb(var(--c-panel) / 0.76) 100%
+    rgb(var(--c-panel) / 0.86) 0%,
+    rgb(var(--c-raised) / 0.62) 55%,
+    rgb(var(--c-panel) / 0.78) 100%
   );
-  backdrop-filter: saturate(185%) blur(26px);
-  -webkit-backdrop-filter: saturate(185%) blur(26px);
+  backdrop-filter: saturate(170%) blur(18px);
+  -webkit-backdrop-filter: saturate(170%) blur(18px);
   box-shadow:
     inset 0 1px 0 0 rgb(255 255 255 / 0.1),
     0 32px 80px -34px rgba(0, 0, 0, 0.84);
@@ -307,7 +417,7 @@ body {
   background: linear-gradient(
     152deg,
     rgba(255, 255, 255, 0.94) 0%,
-    rgba(244, 248, 252, 0.82) 100%
+    rgba(244, 248, 252, 0.84) 100%
   );
   box-shadow:
     inset 0 1px 0 0 rgba(255, 255, 255, 0.98),
@@ -317,11 +427,11 @@ body {
 .glass-3d {
   background: linear-gradient(
     145deg,
-    rgb(var(--c-panel) / 0.86) 0%,
-    rgb(var(--c-raised) / 0.62) 100%
+    rgb(var(--c-panel) / 0.88) 0%,
+    rgb(var(--c-raised) / 0.68) 100%
   );
-  backdrop-filter: saturate(180%) blur(24px);
-  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  backdrop-filter: saturate(165%) blur(16px);
+  -webkit-backdrop-filter: saturate(165%) blur(16px);
   border: 1px solid rgb(var(--c-line) / 0.13);
   box-shadow:
     inset 0 1px 0 0 rgb(255 255 255 / 0.12),

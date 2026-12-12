@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 
 type Props = {
@@ -17,8 +17,8 @@ const ACCENT_RGB: Record<NonNullable<Props['accent']>, string> = {
 };
 
 /**
- * Linear / Apple 级流光聚光灯 3D 玻璃卡片：
- * 指针移动时，1px 金属边框与卡片内部同步生成丝滑追随光斑 + 轻微 3D 倾斜。
+ * Linear / Apple 级流光聚光灯 3D 玻璃卡片（零 React 重渲染版）：
+ * 通过 requestAnimationFrame 直接写入 DOM transform 与聚光灯背景，120fps 顺滑不触发子树重绘。
  */
 export function SpotlightCard({
   children,
@@ -27,48 +27,66 @@ export function SpotlightCard({
   accent = 'emerald',
   maxTilt = 4.5,
 }: Props) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState({ x: 50, y: 50, rx: 0, ry: 0, hover: false });
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const glowRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef(0);
   const rgb = ACCENT_RGB[accent];
 
+  useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
+
   const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = ref.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const px = ((e.clientX - r.left) / Math.max(1, r.width)) * 100;
-    const py = ((e.clientY - r.top) / Math.max(1, r.height)) * 100;
-    const ry = (px / 100 - 0.5) * maxTilt * 2;
-    const rx = (0.5 - py / 100) * maxTilt * 2;
-    setPos({ x: px, y: py, rx, ry, hover: true });
+    const outer = outerRef.current;
+    const glow = glowRef.current;
+    if (!outer || !glow) return;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      const r = outer.getBoundingClientRect();
+      const px = ((clientX - r.left) / Math.max(1, r.width)) * 100;
+      const py = ((clientY - r.top) / Math.max(1, r.height)) * 100;
+      const ry = (px / 100 - 0.5) * maxTilt * 2;
+      const rx = (0.5 - py / 100) * maxTilt * 2;
+      outer.style.transform = `perspective(1100px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+      outer.style.background = `radial-gradient(360px circle at ${px.toFixed(1)}% ${py.toFixed(1)}%, rgba(${rgb}, 0.72), rgba(255,255,255,0.12) 48%, rgba(255,255,255,0.04) 100%)`;
+      glow.style.opacity = '1';
+      glow.style.background = `radial-gradient(320px circle at ${px.toFixed(1)}% ${py.toFixed(1)}%, rgba(${rgb}, 0.18), transparent 68%)`;
+    });
   };
 
-  const onLeave = () => setPos((p) => ({ ...p, rx: 0, ry: 0, hover: false }));
+  const onLeave = () => {
+    cancelAnimationFrame(rafRef.current);
+    const outer = outerRef.current;
+    const glow = glowRef.current;
+    if (outer) {
+      outer.style.transform = 'perspective(1100px) rotateX(0deg) rotateY(0deg)';
+      outer.style.background =
+        'linear-gradient(155deg, rgb(var(--c-line) / 0.16), rgb(var(--c-line) / 0.04) 55%, rgb(var(--c-line) / 0.08))';
+    }
+    if (glow) {
+      glow.style.opacity = '0';
+    }
+  };
 
   return (
     <div
-      ref={ref}
+      ref={outerRef}
       onPointerMove={onMove}
       onPointerLeave={onLeave}
       className={`group relative rounded-[24px] p-[1px] transition-transform duration-300 ease-out will-change-transform ${className}`}
       style={{
-        perspective: '1100px',
-        transform: `perspective(1100px) rotateX(${pos.rx.toFixed(2)}deg) rotateY(${pos.ry.toFixed(2)}deg)`,
-        background: pos.hover
-          ? `radial-gradient(360px circle at ${pos.x}% ${pos.y}%, rgba(${rgb}, 0.72), rgba(255,255,255,0.12) 48%, rgba(255,255,255,0.04) 100%)`
-          : 'linear-gradient(155deg, rgb(var(--c-line) / 0.16), rgb(var(--c-line) / 0.04) 55%, rgb(var(--c-line) / 0.08))',
+        transform: 'perspective(1100px) rotateX(0deg) rotateY(0deg)',
+        background:
+          'linear-gradient(155deg, rgb(var(--c-line) / 0.16), rgb(var(--c-line) / 0.04) 55%, rgb(var(--c-line) / 0.08))',
       }}
     >
       <div
         className={`liquid-glass relative h-full w-full overflow-hidden rounded-[23px] ${innerClassName}`}
       >
-        {/* 内部追随光晕 */}
         <div
+          ref={glowRef}
           aria-hidden
-          className="pointer-events-none absolute inset-0 transition-opacity duration-300"
-          style={{
-            opacity: pos.hover ? 1 : 0,
-            background: `radial-gradient(320px circle at ${pos.x}% ${pos.y}%, rgba(${rgb}, 0.18), transparent 68%)`,
-          }}
+          className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300"
         />
         <div className="relative z-10 h-full">{children}</div>
       </div>
