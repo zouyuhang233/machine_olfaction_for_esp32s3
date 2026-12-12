@@ -54,10 +54,14 @@ export function Layout({ children }: { children: ReactNode }) {
                 : `终端离线${data?.device?.lastSeen ? ` · ${fmtRel(data.device.lastSeen)}` : ''}`
             }
           >
-            <span className="relative flex h-7 w-7 items-center justify-center rounded-full border border-emerald/30 bg-emerald/[0.12] transition group-hover:scale-105 group-hover:border-emerald/55">
-              <span className="h-2.5 w-2.5 rounded-full bg-gradient-to-tr from-emerald to-cyan shadow-[0_0_12px_rgba(16,185,129,0.85)]" />
+            <span className="relative flex h-8 w-8 items-center justify-center rounded-full border border-line/12 bg-white/95 p-0.5 shadow-sm transition group-hover:scale-105">
+              <img
+                src={`${import.meta.env.BASE_URL}logo.png`}
+                alt="Olfaction"
+                className="h-full w-full rounded-full object-contain"
+              />
               {online ? (
-                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border border-canvas bg-emerald" />
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-canvas bg-emerald" />
               ) : null}
             </span>
             <span>Olfaction</span>
