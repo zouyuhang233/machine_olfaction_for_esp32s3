@@ -14,6 +14,7 @@ let started = false;
 export function startLive() {
   if (started) return;
   started = true;
+  store.syncFromServer();
   poll();
   pollTimer = window.setInterval(poll, PRESENCE_MS);
 }
@@ -48,6 +49,8 @@ function ensureSocket() {
     store.setConnecting(false);
     store.attachLiveSend((payload) => socket.send(JSON.stringify(payload)));
     store.liveOpened();
+    store.loadHistoryReadings(60);
+    store.syncFromServer();
     socket.send(JSON.stringify({ type: 'viewer.hello', client: 'h5' }));
   };
 

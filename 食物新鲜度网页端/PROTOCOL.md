@@ -15,8 +15,12 @@ H5 / 上位机 ──GET /host-h5/api/presence───────────�
 |---|---|---|
 | `wss://zouyuhang.online/host-h5/device` | 设备 → 中继 | 设备注册、1 Hz 上报、接收指令 |
 | `wss://zouyuhang.online/host-h5/ws` | H5 → 中继 | 网页实时数据与指令 |
-| `GET /host-h5/api/presence` | 任意 → 中继 | 设备在线状态与网页连接数 |
-| `GET /host-h5/api/health` | 任意 → 中继 | 探活 |
+| `GET /host-h5/api/presence` | 任意 → 中继 | 设备在线状态、网页连接数与数据库状态 |
+| `GET /host-h5/api/health` | 任意 → 中继 | 探活与 `dbReady` 状态 |
+| `GET /host-h5/api/stats` | 任意 → 中继 | 数据库传感器条数与检测记录统计 |
+| `GET /host-h5/api/readings?minutes=60&limit=1800` | H5 → 中继 | 查询 MySQL 历史传感器曲线（超点数自动抽稀） |
+| `GET /host-h5/api/export.csv?minutes=60` | 任意 → 中继 | 导出指定时间窗传感器 CSV 数据集 |
+| `GET/POST/PATCH/DELETE /host-h5/api/sessions` | H5 → 中继 | 云端 MySQL 检测记录读写、删除与跨端同步 |
 
 ## 2. 设备连接
 
@@ -58,12 +62,13 @@ Header: X-Relay-Token: <token>
 
 ```json
 {"type":"detect.progress","progress":0.34}
+{"type":"detect.session","duration_ms":3200,"temp_c":21.33,"humidity_pct":65.58,"pressure_hpa":1014.34,"gas_kohm":55.8,"co2_ppm":1509,"sample_count":3,"heat_stable":true}
 {"type":"detect.result","food_class":"meat","freshness":"fresh","confidence":0.86,"score":0.24,"model":"tm-v1"}
 ```
 
 `food_class`：`meat` / `fruit` / `vegetable`；`freshness`：`fresh` / `ok` / `spoiled`。
 
-中继把设备的每一行原样转发给所有网页；`sensor` 会缓存最后一条，新网页接入时立即补发。
+中继把设备的每一行原样转发给所有网页；`sensor` 自动落库到 MySQL `sensor_readings` 并缓存最后一条；`detect.session` 自动落库到 `detect_sessions`。
 
 ## 4. 中继 → 设备
 

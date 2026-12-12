@@ -47,7 +47,7 @@ export function SettingsView() {
           </div>
         </div>
         <div class="card" id="aboutCard"></div>
-        <div class="group__foot">食物新鲜度 Web 2.0.0 · 演示数据由本机生成，不连接真实硬件。</div>
+        <div class="group__foot">食物新鲜度 Web 2.1.0 · 已接入 MySQL 历史存储，演示数据仅在设备离线时本地展示。</div>
       </div>
     `;
 
@@ -93,25 +93,27 @@ export function SettingsView() {
 
   function buildAbout() {
     refs.aboutCard.replaceChildren(
-      iconRow({ iconName: 'scent', tone: 'green', title: '网页版本', value: '2.0.0' }),
-      iconRow({ iconName: 'link', tone: 'blue', title: '连接方式', value: 'TCP / WebSocket' }),
+      iconRow({ iconName: 'scent', tone: 'green', title: '网页版本', value: '2.1.0' }),
+      iconRow({ iconName: 'link', tone: 'blue', title: '连接方式', value: 'WSS / REST' }),
       iconRow({ iconName: 'doc', tone: 'grey', title: '数据格式', value: 'JSON · 1 Hz' }),
-      iconRow({ iconName: 'history', tone: 'grey', title: '采样记录', value: '仅存本机' }),
+      iconRow({ iconName: 'history', tone: 'teal', title: '云端数据库', value: 'MySQL 8' }),
     );
   }
 
   function buildDataRows(snapshot) {
     const live = snapshot.mode === 'live';
     const online = Boolean(snapshot.presence?.device?.online);
+    const dbReady = Boolean(snapshot.db?.ready);
     const signature = [snapshot.device.name, snapshot.device.interval, snapshot.sessions.length,
-      Math.floor(snapshot.lastAt / 1000), live, online, snapshot.connecting, snapshot.presence?.viewers].join('|');
+      Math.floor(snapshot.lastAt / 1000), live, online, snapshot.connecting, snapshot.presence?.viewers,
+      dbReady, snapshot.db?.readings, snapshot.db?.sessions].join('|');
     if (signature === statusSignature) return;
     statusSignature = signature;
 
     refs.dataCard.replaceChildren(
       iconRow({
         iconName: 'scent', tone: live ? 'green' : 'orange', title: '数据源',
-        sub: live ? '设备通过 TCP/WebSocket 上报' : '设备未联网，使用本机演示数据',
+        sub: live ? '设备通过 WSS 上报并自动入库' : '设备未联网，使用本机演示数据',
         value: live ? '设备在线' : online ? '接入中' : '演示',
       }),
       iconRow({
@@ -120,8 +122,31 @@ export function SettingsView() {
         value: online ? '在线' : '离线',
       }),
       iconRow({
+        iconName: 'history', tone: dbReady ? 'green' : 'grey', title: 'MySQL 数据库',
+        sub: dbReady
+          ? `已存 ${snapshot.db.readings} 条传感点 · ${snapshot.db.sessions} 条检测`
+          : '数据库未连接或离线模式',
+        value: dbReady ? '已连接' : '离线',
+        onClick: () => {
+          store.syncFromServer();
+          toast('已刷新云端数据状态');
+        },
+      }),
+      iconRow({
+        iconName: 'doc', tone: 'blue', title: '导出历史 CSV',
+        sub: '下载近 60 分钟数据库传感器记录',
+        chevron: true,
+        onClick: () => {
+          if (!dbReady) {
+            toast('云端数据库未就绪');
+            return;
+          }
+          window.open(store.getExportCsvUrl(60), '_blank');
+        },
+      }),
+      iconRow({
         iconName: 'wifi', tone: 'teal', title: 'Wi-Fi 配置',
-        sub: '由上位机完成，网页不参与配网', value: '上位机',
+        sub: '由上位机下发给 ESP32，连网后自动同步', value: '上位机',
       }),
       iconRow({
         iconName: 'refresh', tone: 'grey', title: '更新周期',

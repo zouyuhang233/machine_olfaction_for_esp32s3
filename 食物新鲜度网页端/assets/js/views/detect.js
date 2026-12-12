@@ -109,7 +109,7 @@ export function DetectView() {
       <div class="group">
         <div class="group__label">采样记录</div>
         <div class="card" id="sessionCard"></div>
-        <div class="group__foot" id="sessionFoot">最多保留 20 条，保存在本机浏览器，不上传。</div>
+        <div class="group__foot" id="sessionFoot">设备实时检测自动同步至云端数据库，离线保留本机缓存。</div>
       </div>
     `;
 
@@ -277,14 +277,18 @@ export function DetectView() {
 
     if (rows.length) {
       refs.sessionCard.replaceChildren(...rows);
-      refs.sessionFoot.textContent = `共 ${rows.length} 条 · 最多 20 条，保存在本机浏览器，不上传。`;
+      refs.sessionFoot.textContent = snapshot.db?.ready
+        ? `共 ${rows.length} 条 · 已接入云端 MySQL 数据库（演示记录仅存本机）。`
+        : `共 ${rows.length} 条 · 当前保存在本机浏览器。`;
     } else {
       refs.sessionCard.replaceChildren(el('div', { class: 'empty' },
         el('div', { class: 'empty__icon' }, icon('history', 22)),
         el('div', { class: 'empty__title', text: '还没有采样记录' }),
         el('div', { class: 'empty__text', text: '完成一次采样后，这里会保存当时的环境与气体读数。' }),
       ));
-      refs.sessionFoot.textContent = '最多保留 20 条，保存在本机浏览器，不上传。';
+      refs.sessionFoot.textContent = snapshot.db?.ready
+        ? '已连接云端 MySQL 数据库，真实设备检测自动入库并跨端同步。'
+        : '设备联网后自动同步至云端数据库。';
     }
     refs.clearBtn.disabled = rows.length === 0;
 
@@ -333,6 +337,10 @@ export function DetectView() {
           el('span', { class: 'row__body' }, el('span', { class: 'row__title', text: '气体阻值' })),
           el('span', { class: 'row__value', text: `${fmt(session.rs, 2)} kΩ` }),
         ),
+        Number.isFinite(session.co2) ? el('div', { class: 'row' },
+          el('span', { class: 'row__body' }, el('span', { class: 'row__title', text: '二氧化碳' })),
+          el('span', { class: 'row__value', text: `${Math.round(session.co2)} ppm` }),
+        ) : null,
       ),
       el('div', { style: 'padding:0 16px' }, verdictBlock(verdict || null, { demo: session.source === 'demo' })),
     );

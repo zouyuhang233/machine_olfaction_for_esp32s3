@@ -1,13 +1,14 @@
 {
   "name": "host-h5-relay",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "ESP32 <-> H5 WebSocket relay with presence API",
+  "description": "ESP32 <-> H5 WebSocket relay with presence API and MySQL persistence",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
+    "mysql2": "^3.11.5",
     "ws": "^8.18.0"
   }
 }

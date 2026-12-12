@@ -1,6 +1,6 @@
 /* 仅缓存静态外壳；蓝牙数据全部走实时链路，不进缓存 */
 
-const CACHE = 'olffresh-shell-v2.0.6';
+const CACHE = 'olffresh-shell-v2.1.0';
 const SHELL = [
   './',
   './index.html',
@@ -45,6 +45,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== location.origin) return;
+  if (url.pathname.includes('/api/') || url.pathname.endsWith('/ws') || url.pathname.endsWith('/device')) return;
   event.respondWith(
     caches.match(request).then((cached) => {
       const network = fetch(request).then((response) => {

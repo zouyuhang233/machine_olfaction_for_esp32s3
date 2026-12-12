@@ -1,13 +1,14 @@
-/* 全局状态与业务动作（纯前端演示数据，不连接蓝牙、不配网） */
+/* 全局状态与业务动作（支持云端 MySQL 同步 + 离线演示降级） */
 
 import { SimTransport } from './sim.js';
 
+const BASE = location.pathname.replace(/[^/]*$/, '');
 const LS = {
   theme: 'olffresh.theme',
   sessions: 'olffresh.sessions',
 };
 
-const MAX_SAMPLES = 1800;
+const MAX_SAMPLES = 3600;
 const DETECT_MS = 3200;
 
 function read(key, fallback) {
@@ -35,6 +36,7 @@ export const state = {
   mode: 'demo',
   source: null,
   presence: { ok: false, device: { online: false }, viewers: 0 },
+  db: { ready: false, readings: 0, sessions: 0, lastReadingAt: null, synced: false },
   connecting: false,
   liveSend: null,
   device: { name: 'Olfaction-ESP32', fw: '1.0.0-demo', interval: 1000 },
@@ -163,7 +165,83 @@ export function restartDemo() {
 
 export function setPresence(presence) {
   state.presence = presence;
+  if (presence && presence.db && typeof presence.db.ready === 'boolean') {
+    state.db.ready = presence.db.ready;
+  }
   emit();
+}
+
+export function getExportCsvUrl(minutes = 60) {
+  return `${BASE}api/export.csv?minutes=${encodeURIComponent(minutes)}`;
+}
+
+export async function syncFromServer() {
+  try {
+    const [statsRes, sessionsRes] = await Promise.all([
+      fetch(`${BASE}api/stats`, { cache: 'no-store' }),
+      fetch(`${BASE}api/sessions?limit=50`, { cache: 'no-store' }),
+    ]);
+    if (statsRes.ok) {
+      const statsData = await statsRes.json();
+      if (statsData && statsData.ok) {
+        state.db = {
+          ready: Boolean(statsData.ready),
+          readings: Number(statsData.readings || 0),
+          sessions: Number(statsData.sessions || 0),
+          lastReadingAt: statsData.lastReadingAt || null,
+          synced: true,
+        };
+      }
+    }
+    if (sessionsRes.ok) {
+      const data = await sessionsRes.json();
+      if (data && data.ok && data.dbReady && Array.isArray(data.sessions)) {
+        const remoteIds = new Set(data.sessions.map((item) => item.id));
+        const localOnly = state.sessions.filter((item) => item.source === 'demo' && !remoteIds.has(item.id));
+        state.sessions = [...data.sessions, ...localOnly]
+          .sort((a, b) => (b.at || 0) - (a.at || 0))
+          .slice(0, 50);
+        persistSessions();
+      }
+    }
+    emit();
+  } catch { /* 离线或纯静态打开时静默降级 */ }
+}
+
+export async function loadHistoryReadings(minutes = 60) {
+  try {
+    const res = await fetch(`${BASE}api/readings?minutes=${encodeURIComponent(minutes)}&limit=1800`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.ok || !data.dbReady || !Array.isArray(data.readings) || !data.readings.length) return;
+    const mapped = data.readings.map((row) => ({
+      t: Number(row.t) || Date.now(),
+      ms: Number(row.ms) || 0,
+      temp: num(row.temp_c),
+      humi: num(row.humidity_pct),
+      press: num(row.pressure_hpa),
+      rs: num(row.gas_kohm),
+      valid: Boolean(row.valid),
+      gasValid: Boolean(row.gas_valid),
+      heatStable: Boolean(row.heat_stable),
+      co2: num(row.co2_ppm),
+      nh3: null,
+      nh3Valid: false,
+      chipId: num(row.chip_id),
+      variant: num(row.variant_id),
+      sample: Number(row.sample) || 0,
+    }));
+    const merged = [...mapped, ...state.samples]
+      .sort((a, b) => a.t - b.t)
+      .filter((item, idx, arr) => idx === 0 || item.t !== arr[idx - 1].t || item.sample !== arr[idx - 1].sample);
+    state.samples = merged.slice(-MAX_SAMPLES);
+    if (!state.last && state.samples.length) {
+      state.last = state.samples[state.samples.length - 1];
+      state.lastAt = state.last.t;
+    }
+    log('info', `已从云端数据库回填 ${mapped.length} 条历史数据`);
+    emit();
+  } catch { /* ignore */ }
 }
 
 export function setConnecting(value) {
@@ -289,8 +367,20 @@ function ingest(line, message) {
         if (session) {
           session.verdict = state.detection.deviceResult;
           persistSessions();
+          if (session.source !== 'demo') {
+            fetch(`${BASE}api/sessions/${encodeURIComponent(session.id)}`, {
+              method: 'PATCH',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ verdict: session.verdict }),
+            }).catch(() => {});
+          }
         }
       }
+      break;
+    }
+    case 'detect.session': {
+      /* 设备端主动完成一次检测并推送，刷新云端记录 */
+      syncFromServer();
       break;
     }
     default:
@@ -315,7 +405,7 @@ function clearDetectionTimers() {
 }
 
 function aggregate(samples) {
-  const fields = ['temp', 'humi', 'press', 'rs'];
+  const fields = ['temp', 'humi', 'press', 'rs', 'co2'];
   const sums = Object.fromEntries(fields.map((field) => [field, 0]));
   const counts = Object.fromEntries(fields.map((field) => [field, 0]));
   for (const sample of samples) {
@@ -332,6 +422,7 @@ function aggregate(samples) {
     humi: counts.humi ? sums.humi / counts.humi : null,
     press: counts.press ? sums.press / counts.press : null,
     rs: counts.rs ? sums.rs / counts.rs : null,
+    co2: counts.co2 ? Math.round(sums.co2 / counts.co2) : null,
     count: samples.length,
     heatStable: samples.every((sample) => sample.heatStable),
   };
@@ -389,13 +480,28 @@ export async function startDetection() {
     const summary = aggregate(collected);
     const session = {
       id: `s-${startedAt}`,
+      deviceId: state.device.name || 'Olfaction-ESP32',
+      startedAt,
       at: Date.now(),
+      durationMs: DETECT_MS,
       ...summary,
       source: state.mode === 'live' ? 'live' : 'demo',
       verdict: state.detection.deviceResult,
     };
-    state.sessions = [session, ...state.sessions].slice(0, 20);
+    state.sessions = [session, ...state.sessions].slice(0, 50);
     persistSessions();
+    if (session.source === 'live') {
+      fetch(`${BASE}api/sessions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(session),
+      }).then((res) => {
+        if (res.ok) {
+          session.synced = true;
+          syncFromServer();
+        }
+      }).catch(() => {});
+    }
     state.detection.phase = 'done';
     state.detection.progress = 1;
     state.detection.aggregate = summary;
@@ -440,12 +546,23 @@ function persistSessions() {
 export function clearSessions() {
   state.sessions = [];
   persistSessions();
+  if (state.db.ready) {
+    fetch(`${BASE}api/sessions`, { method: 'DELETE' })
+      .then(() => syncFromServer())
+      .catch(() => {});
+  }
   emit();
 }
 
 export function removeSession(id) {
+  const target = state.sessions.find((item) => item.id === id);
   state.sessions = state.sessions.filter((item) => item.id !== id);
   persistSessions();
+  if (state.db.ready && target && target.source !== 'demo') {
+    fetch(`${BASE}api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      .then(() => syncFromServer())
+      .catch(() => {});
+  }
   emit();
 }
 

@@ -9,7 +9,6 @@ import { METRICS } from '../protocol.js';
 const METRIC_ITEMS = [
   { value: 'gas', label: '气体' },
   { value: 'co2', label: 'CO₂' },
-  { value: 'nh3', label: '氨气' },
   { value: 'temp', label: '温度' },
   { value: 'humi', label: '湿度' },
   { value: 'press', label: '气压' },
