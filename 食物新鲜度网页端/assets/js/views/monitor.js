@@ -1,4 +1,4 @@
-/* 实时监测：指标切换、范围切换、曲线、统计 */
+/* 实时监测：iOS 26 极简曲线与统计（无缝融合 MySQL 历史 + WSS 实时流） */
 
 import { $, clock, el, fmt, icon, signed, text } from '../dom.js';
 import * as store from '../store.js';
@@ -21,7 +21,7 @@ export function MonitorView() {
   let unsubscribe = null;
   let unwatch = null;
   let metric = 'gas';
-  let range = '1m';
+  let range = '5m';
   let paused = false;
   let segmentMetric = null;
   let segmentRange = null;
@@ -31,17 +31,17 @@ export function MonitorView() {
     root.innerHTML = `
       <header class="navbar">
         <div class="navbar__lead"></div>
-        <h1 class="navbar__title">实时监测</h1>
+        <h1 class="navbar__title">监测</h1>
         <div class="navbar__trail">
           <button class="iconbtn" id="pauseBtn" type="button" aria-label="暂停曲线"></button>
         </div>
       </header>
 
-      <h2 class="lg-title" data-collapse-anchor>实时监测</h2>
-      <p class="lg-sub">每秒一个采样点，曲线纵轴自动跟随量程。</p>
+      <h2 class="lg-title" data-collapse-anchor>监测</h2>
+      <p class="lg-sub">自动加载云端历史，设备在线时每秒无缝刷新。</p>
 
-      <div style="padding:0 16px 10px" id="metricSeg"></div>
-      <div style="padding:0 16px 16px" id="rangeSeg"></div>
+      <div class="seg-wrap" id="metricSeg"></div>
+      <div class="seg-wrap seg-wrap--sub" id="rangeSeg"></div>
 
       <section class="chart-card">
         <div class="chart-head">
@@ -53,17 +53,12 @@ export function MonitorView() {
           <div class="chart-readout" id="readout"></div>
           <div class="chart-empty" id="chartEmpty">
             <span class="spinner" id="chartSpinner"></span>
-            <span id="chartEmptyText">等待设备数据</span>
+            <span id="chartEmptyText">等待设备上报数据</span>
           </div>
         </div>
       </section>
 
       <div class="stats" id="stats"></div>
-
-      <div class="group">
-        <div class="group__label">传感器</div>
-        <div class="card" id="sensorCard"></div>
-      </div>
     `;
 
     refs = {
@@ -76,7 +71,6 @@ export function MonitorView() {
       chartSpinner: $('#chartSpinner', root),
       chartEmptyText: $('#chartEmptyText', root),
       stats: $('#stats', root),
-      sensorCard: $('#sensorCard', root),
       pauseBtn: $('#pauseBtn', root),
     };
 
@@ -87,6 +81,9 @@ export function MonitorView() {
     });
     segmentRange = buildSegmented($('#rangeSeg', root), RANGES.map((item) => ({ value: item.value, label: item.label })), range, (value) => {
       range = value;
+      if (value === '1h' || value === 'all') {
+        store.loadHistoryReadings(value === 'all' ? 720 : 60);
+      }
       render(true);
     });
 
@@ -102,13 +99,13 @@ export function MonitorView() {
       },
     });
 
-    refs.pauseBtn.append(icon('pause', 19));
+    refs.pauseBtn.append(icon('pause', 18));
     refs.pauseBtn.addEventListener('click', () => {
       paused = !paused;
-      refs.pauseBtn.replaceChildren(icon(paused ? 'play' : 'pause', 19));
+      refs.pauseBtn.replaceChildren(icon(paused ? 'play' : 'pause', 18));
       refs.pauseBtn.setAttribute('aria-label', paused ? '继续曲线' : '暂停曲线');
       if (!paused) render(true);
-      toast(paused ? '曲线已暂停，数据仍在记录' : '曲线已继续');
+      toast(paused ? '曲线已暂停' : '已恢复实时更新');
     });
 
     hydrateIcons(root);
@@ -118,7 +115,7 @@ export function MonitorView() {
   }
 
   function buildSegmented(host, items, value, onChange) {
-    const control = segmented({ items, value, onChange, label: '显示范围' });
+    const control = segmented({ items, value, onChange, label: '选择' });
     host.append(control.el);
     return control;
   }
@@ -146,18 +143,17 @@ export function MonitorView() {
         ? 'var(--green-ink)'
         : 'var(--orange-ink)';
     } else {
-      text(refs.curDelta, '等待数据');
+      text(refs.curDelta, snapshot.mode === 'live' ? '采集中' : '暂无历史');
       refs.curDelta.style.color = '';
     }
 
     refs.chartEmpty.hidden = points.length >= 2;
-    if (!points.length) {
-      text(refs.chartEmptyText, '等待数据');
-      refs.chartSpinner.hidden = false;
+    if (points.length < 2) {
+      text(refs.chartEmptyText, snapshot.mode === 'live' ? '正在采集曲线点…' : '设备联网后自动显示曲线');
+      refs.chartSpinner.hidden = snapshot.mode !== 'live';
     }
 
     renderStats(summary, meta);
-    renderSensor(snapshot);
 
     if (paused) {
       refs.chartEmpty.hidden = true;
@@ -178,20 +174,6 @@ export function MonitorView() {
         el('span', { text: digits === 0 ? (value || 0).toFixed(0) : fmt(value, digits) }),
         el('span', { class: 'stat__unit', text: unit }),
       ),
-    )));
-  }
-
-  function renderSensor(snapshot) {
-    const sample = snapshot.last;
-    const rows = [
-      ['加热稳定', sample ? (sample.heatStable ? '是' : '预热中') : '—'],
-      ['芯片 ID', sample && Number.isFinite(sample.chipId) ? `0x${sample.chipId.toString(16)}` : '—'],
-      ['采样计数', sample ? String(sample.sample) : '—'],
-      ['最近更新', snapshot.lastAt ? clock(snapshot.lastAt) : '—'],
-    ];
-    refs.sensorCard.replaceChildren(...rows.map(([label, value]) => el('div', { class: 'row' },
-      el('span', { class: 'row__body' }, el('span', { class: 'row__title', text: label })),
-      el('span', { class: 'row__value', text: value }),
     )));
   }
 

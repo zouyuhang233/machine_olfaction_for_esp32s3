@@ -1,6 +1,6 @@
 /* 仅缓存静态外壳；蓝牙数据全部走实时链路，不进缓存 */
 
-const CACHE = 'olffresh-shell-v2.1.0';
+const CACHE = 'olffresh-shell-v2.6.0';
 const SHELL = [
   './',
   './index.html',
@@ -12,7 +12,6 @@ const SHELL = [
   './assets/js/protocol.js',
   './assets/js/live.js',
   './assets/js/ui.js',
-  './assets/js/sim.js',
   './assets/js/charts.js',
   './assets/js/particles.js',
   './assets/js/views/device.js',

@@ -274,41 +274,70 @@ export function badge(label, tone = '') {
   return el('span', { class: `badge${tone ? ` badge--${tone}` : ''}`, text: label });
 }
 
-/* ---------- 底部导航 ---------- */
+/* ---------- iOS 26 悬浮液态玻璃底栏（阿里官方双态图标 + 滑动高光胶囊） ---------- */
 
 const TABS = [
-  { route: 'device', label: '设备', icon: 'chip' },
-  { route: 'monitor', label: '监测', icon: 'wave' },
-  { route: 'detect', label: '检测', icon: 'target' },
-  { route: 'settings', label: '设置', icon: 'sliders' },
+  { route: 'device', label: '设备', icon: 'tabDevice', activeIcon: 'tabDeviceFill' },
+  { route: 'monitor', label: '监测', icon: 'tabMonitor', activeIcon: 'tabMonitorFill' },
+  { route: 'detect', label: '检测', icon: 'tabDetect', activeIcon: 'tabDetectFill' },
+  { route: 'settings', label: '设置', icon: 'tabSettings', activeIcon: 'tabSettingsFill' },
 ];
 
 let tabNodes = null;
+let tabPill = null;
+let tabBarEl = null;
+let activeRouteKey = 'device';
+
+function layoutTabPill() {
+  if (!tabBarEl || !tabPill) return;
+  const idx = Math.max(0, TABS.findIndex((t) => t.route === activeRouteKey));
+  const rect = tabBarEl.getBoundingClientRect();
+  if (!rect.width) return;
+  const pad = 5;
+  const gap = 2;
+  const width = (rect.width - pad * 2 - gap * (TABS.length - 1)) / TABS.length;
+  tabPill.style.width = `${width}px`;
+  tabPill.style.transform = `translate3d(${idx * (width + gap)}px, 0, 0)`;
+}
 
 export function mountTabbar(root) {
-  root.replaceChildren(...TABS.map((tab) => {
+  tabBarEl = root;
+  tabPill = el('div', { class: 'tabbar__pill', 'aria-hidden': 'true' });
+  const buttons = TABS.map((tab) => {
+    const iconSlot = el('span', { class: 'tab__icon' }, icon(tab.icon, 22));
     const button = el('button', {
       class: 'tab',
       type: 'button',
       'aria-current': 'false',
       onclick: () => {
+        haptic(6);
         const hash = `#/${tab.route}`;
         if (location.hash === hash) $('#scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
         else location.hash = hash;
       },
-    }, icon(tab.icon, 24), el('span', { text: tab.label }));
+    }, iconSlot, el('span', { class: 'tab__label', text: tab.label }));
     button.dataset.route = tab.route;
-    return button;
-  }));
-  tabNodes = new Map(TABS.map((tab, index) => [tab.route, root.children[index]]));
+    return { tab, button, iconSlot };
+  });
+  root.replaceChildren(tabPill, ...buttons.map((b) => b.button));
+  tabNodes = new Map(buttons.map((b) => [b.tab.route, b]));
+
+  if ('ResizeObserver' in window) {
+    const observer = new ResizeObserver(layoutTabPill);
+    observer.observe(root);
+  }
+  requestAnimationFrame(layoutTabPill);
 }
 
 export function setActiveTab(route) {
+  activeRouteKey = route;
   if (!tabNodes) return;
-  tabNodes.forEach((node, key) => {
+  tabNodes.forEach(({ tab, button, iconSlot }, key) => {
     const on = key === route;
-    node.setAttribute('aria-current', on ? 'page' : 'false');
+    button.setAttribute('aria-current', on ? 'page' : 'false');
+    iconSlot.replaceChildren(icon(on ? tab.activeIcon : tab.icon, 22));
   });
+  layoutTabPill();
 }
 
 export function setTabbarVisible(visible) {

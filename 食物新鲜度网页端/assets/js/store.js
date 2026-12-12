@@ -1,11 +1,8 @@
-/* 全局状态与业务动作（支持云端 MySQL 同步 + 离线演示降级） */
-
-import { SimTransport } from './sim.js';
+/* 全局状态与业务动作（纯真实设备 WSS + 云端 MySQL 同步，无演示数据） */
 
 const BASE = location.pathname.replace(/[^/]*$/, '');
 const LS = {
   theme: 'olffresh.theme',
-  sessions: 'olffresh.sessions',
 };
 
 const MAX_SAMPLES = 3600;
@@ -32,18 +29,15 @@ export const state = {
     return ['system', 'light', 'dark'].includes(stored) ? stored : 'system';
   })(),
   route: 'device',
-  demo: true,
-  mode: 'demo',
-  source: null,
+  mode: 'offline', // 'offline' | 'live'
   presence: { ok: false, device: { online: false }, viewers: 0 },
   db: { ready: false, readings: 0, sessions: 0, lastReadingAt: null, synced: false },
   connecting: false,
   liveSend: null,
-  device: { name: 'Olfaction-ESP32', fw: '1.0.0-demo', interval: 1000 },
+  device: { name: 'Olfaction-ESP32', fw: '', interval: 1000 },
   samples: [],
   last: null,
   lastAt: 0,
-  paused: false,
   detection: {
     phase: 'idle',
     startedAt: 0,
@@ -56,7 +50,7 @@ export const state = {
     verdictMissing: false,
     samples: [],
   },
-  sessions: Array.isArray(read(LS.sessions, [])) ? read(LS.sessions, []).slice(0, 20) : [],
+  sessions: [],
   log: [],
 };
 
@@ -104,7 +98,7 @@ export function resolvedTheme() {
 export function applyTheme() {
   const theme = resolvedTheme();
   document.documentElement.dataset.theme = theme;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#000000' : '#F2F2F7');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#05070A' : '#EEF3F9');
 }
 
 export function setTheme(theme) {
@@ -124,51 +118,31 @@ export function watchSystemTheme() {
   });
 }
 
-/* ---------- 演示数据源 ---------- */
+/* ---------- 实时链路与云端数据库 ---------- */
 
-export function startDemo() {
-  if (state.source) return;
-  state.mode = 'demo';
-  state.demo = true;
-  const source = new SimTransport({
-    onLine: ingest,
-    onState: (phase) => {
-      if (phase === 'ready') {
-        state.lastAt = Date.now();
-        emit();
-      }
-    },
-    onLog: log,
-  });
-  state.source = source;
-  source.start();
-  log('info', '演示数据源已启动（1 Hz）');
-}
-
-export function restartDemo() {
-  if (state.mode === 'live') return false;
-  state.source?.stop();
-  state.source = null;
-  state.samples = [];
-  state.last = null;
-  state.lastAt = 0;
-  state.paused = false;
-  clearDetectionTimers();
-  resetDetectionState();
-  emit();
-  startDemo();
-  log('info', '演示数据已重置');
-  return true;
-}
-
-/* ---------- 实时链路（H5 ↔ 中继 ↔ 单片机） ---------- */
+const num = (value) => (value === null || value === undefined ? null : Number(value));
 
 export function setPresence(presence) {
   state.presence = presence;
-  if (presence && presence.db && typeof presence.db.ready === 'boolean') {
+  if (presence?.device?.id) {
+    state.device.name = presence.device.id;
+  }
+  if (presence?.device?.fw) {
+    state.device.fw = presence.device.fw;
+  }
+  if (presence?.db && typeof presence.db.ready === 'boolean') {
     state.db.ready = presence.db.ready;
   }
   emit();
+}
+
+export function setConnecting(value) {
+  state.connecting = Boolean(value);
+  emit();
+}
+
+export function attachLiveSend(fn) {
+  state.liveSend = fn;
 }
 
 export function getExportCsvUrl(minutes = 60) {
@@ -196,16 +170,11 @@ export async function syncFromServer() {
     if (sessionsRes.ok) {
       const data = await sessionsRes.json();
       if (data && data.ok && data.dbReady && Array.isArray(data.sessions)) {
-        const remoteIds = new Set(data.sessions.map((item) => item.id));
-        const localOnly = state.sessions.filter((item) => item.source === 'demo' && !remoteIds.has(item.id));
-        state.sessions = [...data.sessions, ...localOnly]
-          .sort((a, b) => (b.at || 0) - (a.at || 0))
-          .slice(0, 50);
-        persistSessions();
+        state.sessions = data.sessions;
       }
     }
     emit();
-  } catch { /* 离线或纯静态打开时静默降级 */ }
+  } catch { /* 网络暂不可达 */ }
 }
 
 export async function loadHistoryReadings(minutes = 60) {
@@ -225,8 +194,6 @@ export async function loadHistoryReadings(minutes = 60) {
       gasValid: Boolean(row.gas_valid),
       heatStable: Boolean(row.heat_stable),
       co2: num(row.co2_ppm),
-      nh3: null,
-      nh3Valid: false,
       chipId: num(row.chip_id),
       variant: num(row.variant_id),
       sample: Number(row.sample) || 0,
@@ -239,28 +206,14 @@ export async function loadHistoryReadings(minutes = 60) {
       state.last = state.samples[state.samples.length - 1];
       state.lastAt = state.last.t;
     }
-    log('info', `已从云端数据库回填 ${mapped.length} 条历史数据`);
+    log('info', `已从 MySQL 回填 ${mapped.length} 条历史数据`);
     emit();
   } catch { /* ignore */ }
 }
 
-export function setConnecting(value) {
-  state.connecting = Boolean(value);
-  emit();
-}
-
-export function attachLiveSend(fn) {
-  state.liveSend = fn;
-}
-
 export function liveOpened() {
-  state.source?.stop();
-  state.source = null;
   state.mode = 'live';
-  state.demo = false;
   state.connecting = false;
-  state.samples = [];
-  state.last = null;
   state.lastAt = Date.now();
   clearDetectionTimers();
   resetDetectionState();
@@ -272,10 +225,8 @@ export function liveClosed() {
   state.liveSend = null;
   state.connecting = false;
   if (state.mode === 'live') {
-    state.mode = 'demo';
-    state.demo = true;
-    startDemo();
-    log('info', '设备连接断开，切回演示数据');
+    state.mode = 'offline';
+    log('info', '设备连接已断开');
   }
   emit();
 }
@@ -290,7 +241,7 @@ export function liveMessage(text) {
     } catch {
       continue;
     }
-    ingest(line, message);
+    ingest(message);
   }
 }
 
@@ -303,14 +254,12 @@ function sendCommand(payload) {
       return Promise.reject(error);
     }
   }
-  return state.source?.send(payload) ?? Promise.resolve(null);
+  return Promise.reject(new Error('device_offline'));
 }
 
 /* ---------- 设备消息 ---------- */
 
-const num = (value) => (value === null || value === undefined ? null : Number(value));
-
-function ingest(line, message) {
+function ingest(message) {
   if (!message || typeof message.type !== 'string') return;
   switch (message.type) {
     case 'hello': {
@@ -332,8 +281,6 @@ function ingest(line, message) {
         gasValid: Boolean(message.gas_valid),
         heatStable: Boolean(message.heat_stable),
         co2: num(message.co2_ppm),
-        nh3: num(message.nh3_rs_kohm),
-        nh3Valid: Boolean(message.nh3_valid),
         chipId: num(message.chip_id),
         variant: num(message.variant_id),
         sample: Number(message.sample) || 0,
@@ -341,7 +288,8 @@ function ingest(line, message) {
       state.samples.push(sample);
       if (state.samples.length > MAX_SAMPLES) state.samples.splice(0, state.samples.length - MAX_SAMPLES);
       state.last = sample;
-      state.lastAt = Date.now();
+      state.lastAt = sample.t;
+      if (state.db.ready) state.db.readings += 1;
       break;
     }
     case 'detect.progress': {
@@ -366,20 +314,16 @@ function ingest(line, message) {
         const session = state.sessions.find((item) => item.id === state.detection.sessionId);
         if (session) {
           session.verdict = state.detection.deviceResult;
-          persistSessions();
-          if (session.source !== 'demo') {
-            fetch(`${BASE}api/sessions/${encodeURIComponent(session.id)}`, {
-              method: 'PATCH',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ verdict: session.verdict }),
-            }).catch(() => {});
-          }
+          fetch(`${BASE}api/sessions/${encodeURIComponent(session.id)}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ verdict: session.verdict }),
+          }).catch(() => {});
         }
       }
       break;
     }
     case 'detect.session': {
-      /* 设备端主动完成一次检测并推送，刷新云端记录 */
       syncFromServer();
       break;
     }
@@ -389,7 +333,7 @@ function ingest(line, message) {
   emit();
 }
 
-/* ---------- 检测采样 ---------- */
+/* ---------- 真实检测采样 ---------- */
 
 let detectTimer = 0;
 let detectSampler = 0;
@@ -444,7 +388,7 @@ function resetDetectionState() {
 }
 
 export async function startDetection() {
-  if (state.detection.phase === 'sampling') return;
+  if (state.mode !== 'live' || state.detection.phase === 'sampling') return false;
   if (verdictTimer) {
     clearTimeout(verdictTimer);
     verdictTimer = 0;
@@ -485,23 +429,18 @@ export async function startDetection() {
       at: Date.now(),
       durationMs: DETECT_MS,
       ...summary,
-      source: state.mode === 'live' ? 'live' : 'demo',
+      source: 'live',
       verdict: state.detection.deviceResult,
     };
     state.sessions = [session, ...state.sessions].slice(0, 50);
-    persistSessions();
-    if (session.source === 'live') {
-      fetch(`${BASE}api/sessions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(session),
-      }).then((res) => {
-        if (res.ok) {
-          session.synced = true;
-          syncFromServer();
-        }
-      }).catch(() => {});
-    }
+    fetch(`${BASE}api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(session),
+    }).then((res) => {
+      if (res.ok) syncFromServer();
+    }).catch(() => {});
+
     state.detection.phase = 'done';
     state.detection.progress = 1;
     state.detection.aggregate = summary;
@@ -510,7 +449,6 @@ export async function startDetection() {
     if (!collected.length) state.detection.reason = 'no_data';
     emit();
 
-    /* 演示数据源会在 3.3 秒左右给出判决，等 3 秒再下结论 */
     if (!state.detection.deviceResult) {
       verdictTimer = window.setTimeout(() => {
         verdictTimer = 0;
@@ -519,6 +457,7 @@ export async function startDetection() {
       }, 3000);
     }
   }, Math.max(0, windowEnd - Date.now()));
+  return true;
 }
 
 export function cancelDetection() {
@@ -537,15 +476,10 @@ export function resetDetection() {
   emit();
 }
 
-/* ---------- 本机记录 ---------- */
-
-function persistSessions() {
-  write(LS.sessions, state.sessions);
-}
+/* ---------- 云端记录管理 ---------- */
 
 export function clearSessions() {
   state.sessions = [];
-  persistSessions();
   if (state.db.ready) {
     fetch(`${BASE}api/sessions`, { method: 'DELETE' })
       .then(() => syncFromServer())
@@ -555,10 +489,8 @@ export function clearSessions() {
 }
 
 export function removeSession(id) {
-  const target = state.sessions.find((item) => item.id === id);
   state.sessions = state.sessions.filter((item) => item.id !== id);
-  persistSessions();
-  if (state.db.ready && target && target.source !== 'demo') {
+  if (state.db.ready) {
     fetch(`${BASE}api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
       .then(() => syncFromServer())
       .catch(() => {});
@@ -571,5 +503,4 @@ export function removeSession(id) {
 export function bootstrap() {
   applyTheme();
   watchSystemTheme();
-  startDemo();
 }

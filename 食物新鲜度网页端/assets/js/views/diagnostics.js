@@ -15,7 +15,7 @@ export function openDiagnostics() {
       list.replaceChildren(el('div', { class: 'empty' },
         el('div', { class: 'empty__icon' }, icon('doc', 22)),
         el('div', { class: 'empty__title', text: '还没有收发记录' }),
-        el('div', { class: 'empty__text', text: '设备或演示数据源启动后，这里会逐行显示 JSON 收发内容。' }),
+        el('div', { class: 'empty__text', text: 'ESP32-S3 连入 WSS 后，这里会逐行显示实时 JSON 通信内容。' }),
       ));
       return;
     }

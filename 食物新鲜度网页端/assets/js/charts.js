@@ -6,7 +6,8 @@ import { clock, hhmm } from './dom.js';
 export const RANGES = [
   { value: '1m', label: '1 分钟', ms: 60_000 },
   { value: '5m', label: '5 分钟', ms: 300_000 },
-  { value: 'all', label: '本次', ms: 0 },
+  { value: '1h', label: '1 小时', ms: 3_600_000 },
+  { value: 'all', label: '全部', ms: 0 },
 ];
 
 export function series(samples, metricKey, rangeMs = 0) {

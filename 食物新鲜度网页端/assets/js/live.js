@@ -1,4 +1,4 @@
-/* 实时链路：轮询中继的在线状态，设备上线后自动接入 WebSocket */
+/* 实时链路：轮询中继状态、拉取云端数据库历史，设备上线自动接入 WSS */
 
 import * as store from './store.js';
 
@@ -15,6 +15,7 @@ export function startLive() {
   if (started) return;
   started = true;
   store.syncFromServer();
+  store.loadHistoryReadings(60);
   poll();
   pollTimer = window.setInterval(poll, PRESENCE_MS);
 }

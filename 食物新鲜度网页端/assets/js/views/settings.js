@@ -1,10 +1,8 @@
-/* 设置：外观、数据与设备、关于 */
+/* 设置：iOS 26 极简分组（外观、云端数据、记录管理） */
 
-import { $, el, text } from '../dom.js';
+import { $, el } from '../dom.js';
 import * as store from '../store.js';
-import {
-  alertDialog, hydrateIcons, iconRow, segmented, toast, watchCollapse,
-} from '../ui.js';
+import { alertDialog, hydrateIcons, iconRow, segmented, toast, watchCollapse } from '../ui.js';
 import { openDiagnostics } from './diagnostics.js';
 
 export function SettingsView() {
@@ -28,37 +26,30 @@ export function SettingsView() {
 
       <div class="group">
         <div class="group__label">外观</div>
-        <div class="card" style="padding:12px 16px 14px" id="themeCard"></div>
+        <div class="card" style="padding:12px 14px 14px" id="themeCard"></div>
       </div>
 
       <div class="group">
-        <div class="group__label">数据与设备</div>
+        <div class="group__label">设备与云端</div>
         <div class="card" id="dataCard"></div>
-        <div class="group__foot">网页不再做蓝牙配对与 Wi-Fi 配网；Wi-Fi 由上位机配置好后，设备按 1 Hz 上报数据。</div>
       </div>
 
-      <div class="group">
-        <div class="group__label">关于</div>
-        <div class="card brand">
-          <img class="brand__logo" src="assets/icons/logo.png" alt="">
-          <div>
-            <div class="brand__name">食物新鲜度</div>
-            <div class="brand__sub">ESP32-S3 · 机器嗅觉终端</div>
-          </div>
-        </div>
-        <div class="card" id="aboutCard"></div>
-        <div class="group__foot">食物新鲜度 Web 2.1.0 · 已接入 MySQL 历史存储，演示数据仅在设备离线时本地展示。</div>
+      <div class="group" id="dangerGroup" hidden>
+        <div class="group__label">数据管理</div>
+        <div class="card" id="dangerCard"></div>
       </div>
+
+      <p class="settings-ver">食物新鲜度 · ESP32-S3 机器嗅觉终端 · Web 2.6</p>
     `;
 
     refs = {
       themeCard: $('#themeCard', root),
       dataCard: $('#dataCard', root),
-      aboutCard: $('#aboutCard', root),
+      dangerGroup: $('#dangerGroup', root),
+      dangerCard: $('#dangerCard', root),
     };
 
     buildTheme();
-    buildAbout();
     hydrateIcons(root);
     unsubscribe = store.subscribe(update);
     unwatch = watchCollapse(root);
@@ -66,14 +57,6 @@ export function SettingsView() {
   }
 
   function buildTheme() {
-    refs.themeCard.replaceChildren(
-      el('div', { class: 'row', style: 'padding:0;min-height:0' },
-        el('span', { class: 'row__body' },
-          el('span', { class: 'row__title', text: '主题' }),
-          el('span', { class: 'row__sub', text: '浅色 / 深色跟随 iOS 系统色板' }),
-        ),
-      ),
-    );
     themeSeg = segmented({
       items: [
         { value: 'system', label: '跟随系统' },
@@ -82,59 +65,54 @@ export function SettingsView() {
       ],
       value: store.state.theme,
       large: true,
-      label: '主题',
+      label: '外观主题',
       onChange: (value) => {
         store.setTheme(value);
-        toast(value === 'system' ? '已跟随系统外观' : value === 'light' ? '已切换浅色' : '已切换深色');
+        toast(value === 'system' ? '已跟随系统' : value === 'light' ? '已切换浅色' : '已切换深色');
       },
     });
-    refs.themeCard.append(themeSeg.el);
-  }
-
-  function buildAbout() {
-    refs.aboutCard.replaceChildren(
-      iconRow({ iconName: 'scent', tone: 'green', title: '网页版本', value: '2.1.0' }),
-      iconRow({ iconName: 'link', tone: 'blue', title: '连接方式', value: 'WSS / REST' }),
-      iconRow({ iconName: 'doc', tone: 'grey', title: '数据格式', value: 'JSON · 1 Hz' }),
-      iconRow({ iconName: 'history', tone: 'teal', title: '云端数据库', value: 'MySQL 8' }),
-    );
+    refs.themeCard.replaceChildren(themeSeg.el);
   }
 
   function buildDataRows(snapshot) {
     const live = snapshot.mode === 'live';
     const online = Boolean(snapshot.presence?.device?.online);
     const dbReady = Boolean(snapshot.db?.ready);
-    const signature = [snapshot.device.name, snapshot.device.interval, snapshot.sessions.length,
-      Math.floor(snapshot.lastAt / 1000), live, online, snapshot.connecting, snapshot.presence?.viewers,
-      dbReady, snapshot.db?.readings, snapshot.db?.sessions].join('|');
+    const signature = [
+      live,
+      online,
+      dbReady,
+      snapshot.db?.readings,
+      snapshot.db?.sessions,
+      snapshot.sessions.length,
+    ].join('|');
     if (signature === statusSignature) return;
     statusSignature = signature;
 
     refs.dataCard.replaceChildren(
       iconRow({
-        iconName: 'scent', tone: live ? 'green' : 'orange', title: '数据源',
-        sub: live ? '设备通过 WSS 上报并自动入库' : '设备未联网，使用本机演示数据',
-        value: live ? '设备在线' : online ? '接入中' : '演示',
+        iconName: 'cloud',
+        tone: live ? 'green' : online ? 'blue' : 'grey',
+        title: '终端连接',
+        sub: live ? 'ESP32-S3 已接入实时 WSS 通道' : '由 PC 上位机配网后自动上线',
+        value: live ? '在线' : online ? '接入中' : '离线',
       }),
       iconRow({
-        iconName: 'link', tone: online ? 'green' : 'grey', title: '设备状态',
-        sub: snapshot.presence?.device?.lastSeen && !online ? '最近一次在线' : undefined,
-        value: online ? '在线' : '离线',
-      }),
-      iconRow({
-        iconName: 'history', tone: dbReady ? 'green' : 'grey', title: 'MySQL 数据库',
-        sub: dbReady
-          ? `已存 ${snapshot.db.readings} 条传感点 · ${snapshot.db.sessions} 条检测`
-          : '数据库未连接或离线模式',
+        iconName: 'database',
+        tone: dbReady ? 'teal' : 'grey',
+        title: 'MySQL 数据库',
+        sub: dbReady ? `传感点 ${snapshot.db.readings} 条 · 检测 ${snapshot.db.sessions} 条` : '等待数据库就绪',
         value: dbReady ? '已连接' : '离线',
         onClick: () => {
           store.syncFromServer();
-          toast('已刷新云端数据状态');
+          toast('已同步最新云端统计');
         },
       }),
       iconRow({
-        iconName: 'doc', tone: 'blue', title: '导出历史 CSV',
-        sub: '下载近 60 分钟数据库传感器记录',
+        iconName: 'download',
+        tone: 'blue',
+        title: '导出历史 CSV',
+        sub: '下载近 60 分钟数据库传感器数据',
         chevron: true,
         onClick: () => {
           if (!dbReady) {
@@ -145,59 +123,48 @@ export function SettingsView() {
         },
       }),
       iconRow({
-        iconName: 'wifi', tone: 'teal', title: 'Wi-Fi 配置',
-        sub: '由上位机下发给 ESP32，连网后自动同步', value: '上位机',
-      }),
-      iconRow({
-        iconName: 'refresh', tone: 'grey', title: '更新周期',
-        value: snapshot.device.interval ? `${(snapshot.device.interval / 1000).toFixed(0)} 秒` : '—',
-      }),
-      iconRow({
-        iconName: 'doc', tone: 'grey', title: '诊断日志', sub: '数据源原始 JSON', chevron: true,
+        iconName: 'doc',
+        tone: 'grey',
+        title: '通信日志',
+        sub: '查看实时 JSON 原始帧',
+        chevron: true,
         onClick: openDiagnostics,
-      }),
-      iconRow({
-        iconName: 'refresh', tone: 'blue', title: '重新开始演示',
-        sub: live ? '设备在线时不可用' : '清空曲线并从头生成数据',
-        onClick: () => {
-          if (!store.restartDemo()) {
-            toast('当前是设备实时数据', 'green');
-            return;
-          }
-          toast('演示数据已重置', 'green');
-        },
-      }),
-      iconRow({
-        iconName: 'trash', tone: 'red', title: '清空采样记录', destructive: true,
-        value: `${snapshot.sessions.length} 条`,
-        onClick: async () => {
-          if (!snapshot.sessions.length) {
-            toast('没有记录可以清空');
-            return;
-          }
-          const answer = await alertDialog({
-            title: '清空采样记录？',
-            message: `本机保存的 ${snapshot.sessions.length} 条记录会被删除，无法恢复。`,
-            actions: [
-              { label: '取消', value: false },
-              { label: '清空', value: true, strong: true, danger: true },
-            ],
-          });
-          if (!answer) return;
-          store.clearSessions();
-          store.resetDetection();
-          toast('记录已清空');
-        },
       }),
     );
     hydrateIcons(refs.dataCard);
+
+    refs.dangerGroup.hidden = snapshot.sessions.length === 0;
+    if (snapshot.sessions.length > 0) {
+      refs.dangerCard.replaceChildren(
+        iconRow({
+          iconName: 'trash',
+          tone: 'red',
+          title: '清空云端检测记录',
+          destructive: true,
+          value: `${snapshot.sessions.length} 条`,
+          onClick: async () => {
+            const answer = await alertDialog({
+              title: '清空云端检测记录？',
+              message: `数据库中的 ${snapshot.sessions.length} 条检测记录将被永久删除。`,
+              actions: [
+                { label: '取消', value: false },
+                { label: '清空', value: true, strong: true, danger: true },
+              ],
+            });
+            if (!answer) return;
+            store.clearSessions();
+            store.resetDetection();
+            toast('已清空');
+          },
+        }),
+      );
+      hydrateIcons(refs.dangerCard);
+    }
   }
 
   function update(snapshot) {
     themeSeg?.set(snapshot.theme);
     buildDataRows(snapshot);
-    const sessionRowValue = refs.dataCard.querySelector('.row--destructive .row__value');
-    if (sessionRowValue) text(sessionRowValue, `${snapshot.sessions.length} 条`);
   }
 
   function destroy() {

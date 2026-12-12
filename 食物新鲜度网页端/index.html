@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>食物新鲜度 · 机器嗅觉终端</title>
-<meta name="description" content="ESP32-S3 机器嗅觉终端的网页控制台：演示数据、实时曲线、采样记录与外观设置。">
-<meta name="theme-color" content="#000000">
+<meta name="description" content="ESP32-S3 机器嗅觉终端的 iOS 26 液态玻璃网页控制台：实时监测、云端 MySQL 历史与新鲜度检测。">
+<meta name="theme-color" content="#05070A">
 <meta name="color-scheme" content="dark light">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -22,7 +22,7 @@
     var t = localStorage.getItem('olffresh.theme') || 'system';
     var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#000000' : '#F2F2F7');
+    document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#05070A' : '#EEF3F9');
   } catch (e) {}
 </script>
 <script type="module" src="assets/js/app.js"></script>
