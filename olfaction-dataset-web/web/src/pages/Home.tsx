@@ -301,14 +301,14 @@ export function Home() {
         <div className="grid-veil pointer-events-none absolute inset-0 opacity-75" />
 
         <div className="relative mx-auto grid max-w-[1160px] grid-cols-1 items-center gap-8 px-5 pb-16 pt-8 sm:px-6 lg:min-h-[650px] lg:grid-cols-12 lg:pb-20 lg:pt-10">
-          {/* 左：极简重磅标题 + 双扫光主按钮 */}
-          <div className="relative z-10 lg:col-span-5">
-            <h1 className="hero-in text-[42px] font-semibold leading-[1.08] tracking-[-0.035em] text-ink sm:text-[56px]">
-              端侧机器嗅觉
-              <span className="text-chrome mt-1.5 block">看见气味的维度</span>
+          {/* 左：论文题目主标题 + 双扫光主按钮 */}
+          <div className="relative z-10 lg:col-span-6">
+            <h1 className="hero-in text-[28px] font-semibold leading-[1.24] tracking-[-0.025em] text-ink sm:text-[34px] lg:text-[38px]">
+              <span className="block">基于 ESP32-S3 端侧智能的</span>
+              <span className="text-chrome mt-1.5 block">食物新鲜度检测系统设计与实现</span>
             </h1>
 
-            <p className="hero-in mt-5 text-[15.5px] leading-7 text-muted">
+            <p className="hero-in mt-5 text-[15px] leading-7 text-muted">
               BME690 · SCD41 · MQ137 三路融合与温度调制感知
             </p>
 
@@ -334,7 +334,7 @@ export function Home() {
           </div>
 
           {/* 右：超大 Three.js 3D 传感核心舞台 + 悬浮液态玻璃实时遥测胶囊 */}
-          <div className="relative lg:col-span-7">
+          <div className="relative lg:col-span-6">
             <div className="group relative h-[410px] w-full sm:h-[500px] lg:h-[560px]">
               <HeroOlfactionScene className="h-full w-full" online={online} />
 
