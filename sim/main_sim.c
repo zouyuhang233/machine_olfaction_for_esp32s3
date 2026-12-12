@@ -106,6 +106,61 @@ static void pump_lvgl(int ms, int64_t *last_us)
     }
 }
 
+/* 定向验收场景：直接跳到 Wi-Fi 页 / 系统页的深浅两套主题并截图，
+ * 用于核对中文热点名降级显示与系统页布局。 */
+void app_ui_sim_show_screen(int id); /* 仅仿真器可用的钩子（app_ui.c 内实现） */
+
+static void dump_named(HWND hwnd, const char *dir, const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s\\%s", dir, name);
+    dump_window_bmp(hwnd, path);
+}
+
+static void run_screen_dump(HWND hwnd, const char *dir, int64_t *last_us)
+{
+    /* 屏幕编号与 app_ui.c 的 ui_screen_id_t 一致 */
+    static const struct {
+        int screen;
+        const char *name;
+    } shots[] = {
+        {8,  "wifi_dark.bmp"},      /* SCR_NETWORK_DARK */
+        {9,  "wifi_light.bmp"},     /* SCR_NETWORK_LIGHT */
+        {16, "system_dark.bmp"},    /* SCR_SYSTEM_DARK */
+        {17, "system_light.bmp"},   /* SCR_SYSTEM_LIGHT */
+    };
+
+    pump_lvgl(1600, last_us);
+    for (size_t i = 0; i < sizeof(shots) / sizeof(shots[0]); ++i) {
+        app_ui_sim_show_screen(shots[i].screen);
+        pump_lvgl(800, last_us);
+        if (i == 0) {
+            /* 焦点默认在 WifiSwitch 上：先开 Wi-Fi，才能看到 SSID/降级文案 */
+            /* 设置会持久化，先确认当前是关的再翻，避免把已开的又关掉 */
+            if (!net_wifi_enabled()) {
+                buttons_inject(BTN_OK);
+                pump_lvgl(2200, last_us);
+            }
+            pump_lvgl(2200, last_us);
+            pump_lvgl(700, last_us);
+        }
+        dump_named(hwnd, dir, shots[i].name);
+    }
+
+    /* 系统页「恢复默认」确认框（浅色） */
+    app_ui_sim_show_screen(17);
+    pump_lvgl(500, last_us);
+    buttons_inject(BTN_RIGHT);
+    pump_lvgl(350, last_us);
+    buttons_inject(BTN_RIGHT);
+    pump_lvgl(350, last_us);
+    buttons_inject(BTN_OK);
+    pump_lvgl(650, last_us);
+    dump_named(hwnd, dir, "system_confirm.bmp");
+
+    ESP_LOGI(TAG, "定向截屏完成：%s", dir);
+}
+
 static void run_auto_dump(HWND hwnd, const char *dir, int64_t *last_us)
 {
     static const dump_step_t steps[] = {
@@ -221,7 +276,12 @@ int main(void)
     HWND hwnd = lv_windows_get_display_window_handle(disp);
     const char *dump_dir = getenv("SIM_DUMP_DIR");
     if (dump_dir != NULL && dump_dir[0] != '\0') {
-        run_auto_dump(hwnd, dump_dir, &last_us);
+        const char *scenario = getenv("SIM_DUMP_SCENARIO");
+        if (scenario != NULL && strcmp(scenario, "screens") == 0) {
+            run_screen_dump(hwnd, dump_dir, &last_us);
+        } else {
+            run_auto_dump(hwnd, dump_dir, &last_us);
+        }
         return 0;
     }
     for (;;) {

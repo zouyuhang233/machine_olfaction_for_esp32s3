@@ -2,6 +2,7 @@
 #include "ui_helpers.h"
 #include "events/ui_flow.h"
 #include "ui.h"
+#include "esp_log.h"
 #include <string.h>
 
 #if LV_USE_CHART && 0
@@ -570,6 +571,11 @@ static ui_screen_cleanup_t ui_screen_cleanup[] = {
 static bool ui_screen_shutdown;
 static uint32_t ui_screen_epoch;
 static bool ui_screen_transition_busy;
+/* busy 从置位到 SCREEN_LOADED 异步清零之间最长不该超过几百毫秒；
+ * 一旦这个事件丢失（动画被取消 / 页面在回调栈里被删 / 地址复用），
+ * busy 会永久为 true，后续所有导航只能排队，表现就是整机"卡死"。 */
+#define UI_SCREEN_TRANSITION_TIMEOUT_MS 900U
+static uint32_t ui_screen_transition_start;
 static lv_obj_t ** ui_screen_transition_target;
 static lv_obj_t ** ui_screen_deferred_delete;
 static bool _ui_screen_defer_destroy(lv_obj_t ** target)
@@ -603,6 +609,7 @@ static void _ui_screen_transition_finished(void * unused)
 {
     if (ui_screen_shutdown || (uint32_t)(uintptr_t)unused != ui_screen_epoch) return;
     ui_screen_transition_busy = false;
+    ui_screen_transition_start = 0;
     ui_screen_transition_target = NULL;
     if (ui_screen_deferred_delete != NULL) {
         lv_obj_t ** target = ui_screen_deferred_delete;
@@ -741,6 +748,7 @@ void _ui_screen_change_ex(lv_obj_t ** target, int fademode, uint32_t speed, uint
         }
     }
     ui_screen_transition_busy = true;
+    ui_screen_transition_start = lv_tick_get();
     ui_screen_transition_target = target;
     lv_obj_add_event_cb(*target, _ui_screen_loaded, LV_EVENT_SCREEN_LOADED, (void *)(uintptr_t)ui_screen_epoch);
     /* 原生自动删除负责动画完成时机；临时停靠页离开时始终释放。 */
@@ -753,6 +761,27 @@ void _ui_screen_change_ex(lv_obj_t ** target, int fademode, uint32_t speed, uint
     /* AIDOGUI_EXIDE_CUSTOM_CODE_BEGIN implementation */
     /* AIDOGUI_EXIDE_CUSTOM_CODE_END implementation */
 
+}
+
+/* 由 UI 的周期定时器调用（500 ms），兜底恢复卡住的切屏状态机。 */
+void _ui_screen_transition_watchdog(void)
+{
+    if (!ui_screen_transition_busy) return;
+    const uint32_t elapsed = lv_tick_elaps(ui_screen_transition_start);
+    if (elapsed < UI_SCREEN_TRANSITION_TIMEOUT_MS) return;
+
+    ESP_LOGW("ui_helpers", "切屏状态机超时 %u ms，强制恢复", (unsigned)elapsed);
+    /* 让迟到的 SCREEN_LOADED / 异步完成回调因代数不匹配而失效 */
+    ++ui_screen_epoch;
+    ui_screen_transition_busy = false;
+    ui_screen_transition_start = 0;
+    ui_screen_transition_target = NULL;
+    if (ui_screen_deferred_delete != NULL) {
+        lv_obj_t ** target = ui_screen_deferred_delete;
+        ui_screen_deferred_delete = NULL;
+        _ui_screen_destroy(target);
+    }
+    _ui_screen_drain(NULL);
 }
 
 void _ui_flag_modify(lv_obj_t * target, lv_obj_flag_t flag, ui_modify_flag_t action)

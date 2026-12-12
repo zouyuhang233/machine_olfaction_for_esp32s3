@@ -13,6 +13,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app_settings.h"
@@ -203,6 +204,9 @@ const char *net_wifi_status_text(void)
 
 const char *net_wifi_ssid(void)
 {
+    /* 允许用 SIM_WIFI_SSID 注入测试热点名（例如中文名 "优选家7楼"）。 */
+    const char *ssid = getenv("SIM_WIFI_SSID");
+    if (ssid != NULL && ssid[0] != '\0') return ssid;
     return "HomeWiFi";
 }
 

@@ -5,9 +5,11 @@
 #include <string.h>
 
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -85,25 +87,36 @@ static const struct ble_gatt_svc_def s_gatt_services[] = {
     {0},
 };
 
-static void ble_send_line(const char *line)
+/* 一帧 JSON 会被拆成多个 notify 分片；传感器任务和命令任务都会调用这里，
+ * 没有锁时两条消息的分片会互相插进去（上位机就会看到
+ * "…scd41_temp_c":22.2{"type":"ack"… 这种被劈开的内容）。 */
+static SemaphoreHandle_t s_tx_lock;
+
+static void ble_send_line_locked(const char *line, uint16_t conn_handle)
 {
-    if (!s_connected || !s_notify_enabled || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+    if (!s_connected || !s_notify_enabled || s_conn_handle != conn_handle) {
         return;
     }
     size_t total = strlen(line);
     size_t offset = 0;
-    uint16_t mtu = ble_att_mtu(s_conn_handle);
+    uint16_t mtu = ble_att_mtu(conn_handle);
     size_t chunk = mtu > 3 ? (size_t)(mtu - 3) : 20;
     if (chunk < 20) chunk = 20;
     while (offset < total) {
+        /* 等锁/分片延时期间可能已经断连或换了连接，旧 handle 不能再发 */
+        if (!s_connected || !s_notify_enabled || s_conn_handle != conn_handle) {
+            return;
+        }
         size_t part = total - offset;
         if (part > chunk) part = chunk;
         struct os_mbuf *om = ble_hs_mbuf_from_flat(line + offset, part);
         if (om == NULL) {
-            ESP_LOGW(TAG, "BLE notify alloc failed");
+            ESP_LOGW(TAG, "BLE notify alloc failed (offset=%u/%u, heap_in=%u)",
+                     (unsigned)offset, (unsigned)total,
+                     (unsigned)esp_get_free_internal_heap_size());
             return;
         }
-        int rc = ble_gatts_notify_custom(s_conn_handle, s_char_val_handle, om);
+        int rc = ble_gatts_notify_custom(conn_handle, s_char_val_handle, om);
         if (rc != 0) {
             ESP_LOGW(TAG, "BLE notify failed: %d", rc);
             return;
@@ -111,6 +124,26 @@ static void ble_send_line(const char *line)
         offset += part;
         if (offset < total) vTaskDelay(pdMS_TO_TICKS(8));
     }
+}
+
+static void ble_send_line(const char *line)
+{
+    if (!s_connected || !s_notify_enabled || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        return;
+    }
+    if (s_tx_lock == NULL ||
+        xSemaphoreTake(s_tx_lock, pdMS_TO_TICKS(300)) != pdTRUE) {
+        ESP_LOGW(TAG, "BLE 发送忙，丢弃一帧");
+        return;
+    }
+    /* 拿锁期间连接状态可能已变化，必须复查后再取 handle */
+    uint16_t conn_handle = s_conn_handle;
+    if (!s_connected || !s_notify_enabled || conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        xSemaphoreGive(s_tx_lock);
+        return;
+    }
+    ble_send_line_locked(line, conn_handle);
+    xSemaphoreGive(s_tx_lock);
 }
 static void ble_send_hello(void)
 {
@@ -252,6 +285,15 @@ static void ble_host_task(void *param)
 
 void ble_debug_init(void)
 {
+    /* 在任何任务/回调可能发送之前创建，避免并发惰性初始化出两把锁 */
+    if (s_tx_lock == NULL) {
+        s_tx_lock = xSemaphoreCreateMutex();
+        if (s_tx_lock == NULL) {
+            ESP_LOGE(TAG, "BLE TX mutex create failed");
+            return;
+        }
+    }
+
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));

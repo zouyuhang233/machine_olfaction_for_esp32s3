@@ -23,7 +23,9 @@ static const char *TAG = "app_ui";
 #define UI_WIDTH 240
 #define UI_HEIGHT 240
 #define FOCUS_ANIM_MS 120
-#define SCREEN_LOCK_MS 180
+/* 必须大于所有切屏动画时长（220/240 ms），否则动画没结束按键就被排队，
+ * 连续快速进出页面时容易把输入状态机拖死。 */
+#define SCREEN_LOCK_MS 260
 
 typedef enum {
     SCR_NONE = 0,
@@ -73,6 +75,10 @@ static int s_focus_index;
 static int s_focus_memory[SCR_COUNT];
 static lv_obj_t *s_focus_target;
 static lv_obj_t *s_focus_ring;
+/* 焦点框每 8 ms 被 input_timer 调一次；位置没变就别再 set_pos/set_size，
+ * 否则会持续触发两个控件的重绘。 */
+static bool s_focus_ring_placed;
+static int32_t s_focus_ring_cache[4];
 static uint32_t s_input_lock_until;
 static bool s_screen_off;
 static bool s_light_theme;
@@ -150,11 +156,51 @@ static bool object_ok(lv_obj_t *obj)
     return obj != NULL && lv_obj_is_valid(obj);
 }
 
+/* 切屏时 clear_page 会整屏删除控件（菜单滚动容器、风扇/历史按钮、toast、
+ * 确认框与历史弹层都是静态指针）。不在这里同步置空，下一帧 refresh_* 就会
+ * 拿悬空指针做 lv_obj_is_valid / set_text，系统页最容易卡在这上面。 */
+static void _app_ui_object_deleted(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_target(e);
+    if (obj == NULL) return;
+    if (obj == s_toast) { s_toast = NULL; return; }
+    if (obj == s_confirm_overlay) {
+        s_confirm_overlay = NULL;
+        s_confirm_buttons[0] = NULL;
+        s_confirm_buttons[1] = NULL;
+        s_confirm_labels[0] = NULL;
+        s_confirm_labels[1] = NULL;
+        return;
+    }
+    if (obj == s_history_overlay) {
+        s_history_overlay = NULL;
+        s_history_counter = NULL;
+        s_history_detail = NULL;
+        return;
+    }
+    if (obj == s_menu_scroll_dark) { s_menu_scroll_dark = NULL; return; }
+    if (obj == s_menu_scroll_light) { s_menu_scroll_light = NULL; return; }
+    if (obj == s_history_button_dark) { s_history_button_dark = NULL; return; }
+    if (obj == s_history_button_light) { s_history_button_light = NULL; return; }
+    if (obj == s_fan_button_dark) { s_fan_button_dark = NULL; return; }
+    if (obj == s_fan_button_light) { s_fan_button_light = NULL; return; }
+}
+
+static void bind_delete_guard(lv_obj_t *obj)
+{
+    if (!object_ok(obj)) return;
+    lv_obj_remove_event_cb(obj, _app_ui_object_deleted);
+    lv_obj_add_event_cb(obj, _app_ui_object_deleted, LV_EVENT_DELETE, NULL);
+}
+
 static void set_label_text(lv_obj_t *obj, const char *text)
 {
-    if (object_ok(obj) && text != NULL) {
-        lv_label_set_text(obj, text);
-    }
+    if (!object_ok(obj) || text == NULL) return;
+    /* 500 ms 刷新周期里大量文本其实没变；重复 set_text 会释放再分配文本
+     * 并让整行重绘，系统页多控件叠加时明显吃 CPU/内部堆。 */
+    const char *cur = lv_label_get_text(obj);
+    if (cur != NULL && strcmp(cur, text) == 0) return;
+    lv_label_set_text(obj, text);
 }
 
 static void set_switch_checked(lv_obj_t *obj, bool checked)
@@ -299,6 +345,7 @@ static lv_obj_t *menu_scroll_ensure(ui_screen_id_t id)
         lv_obj_set_style_bg_opa(container, 120, LV_PART_SCROLLBAR);
         lv_obj_set_style_radius(container, 2, LV_PART_SCROLLBAR);
         *slot = container;
+        bind_delete_guard(container);
     }
 
     lv_obj_t *cards[6];
@@ -363,6 +410,7 @@ static lv_obj_t *menu_history_ensure(ui_screen_id_t id)
     lv_obj_set_style_text_color(label, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     *slot = button;
+    bind_delete_guard(button);
     return button;
 }
 
@@ -426,6 +474,7 @@ static lv_obj_t *menu_fan_ensure(ui_screen_id_t id)
     lv_obj_set_style_text_color(label, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     *slot = button;
+    bind_delete_guard(button);
     return button;
 }
 
@@ -1038,6 +1087,25 @@ static void polish_sleep_row(lv_obj_t *row, lv_obj_t *sw, bool light)
     lv_obj_set_style_text_color(hint, light ? lv_color_hex(0x00798B) : lv_color_hex(0x69D6E7), 0);
 }
 
+static void polish_network_labels(lv_obj_t *wifi_label, lv_obj_t *ip_label)
+{
+    /* WifiLabel 原来只有 100 px，遇到 "优选家7楼 62%" 这种会折行/裁切；
+     * 放到 138 px（x=12，右侧 WifiSwitch 在 x=158，不会重叠）并用省略号。 */
+    if (object_ok(wifi_label)) {
+        lv_obj_set_x(wifi_label, 12);
+        lv_obj_set_width(wifi_label, 138);
+        lv_label_set_long_mode(wifi_label, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_font(wifi_label, &ui_font_prompt_cn_14, 0);
+    }
+    /* IP 最长 255.255.255.255（15 字符），124 px 右对齐才装得下。 */
+    if (object_ok(ip_label)) {
+        lv_obj_set_x(ip_label, 72);
+        lv_obj_set_width(ip_label, 124);
+        lv_obj_set_style_text_align(ip_label, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_font(ip_label, &ui_font_prompt_cn_14, 0);
+    }
+}
+
 static void polish_screen_widgets(ui_screen_id_t id)
 {
     const bool light = screen_uses_light(id);
@@ -1086,11 +1154,11 @@ static void polish_screen_widgets(ui_screen_id_t id)
         break;
     case SCR_NETWORK_DARK:
         style_switch_widget(aidogui_ui.networkdark.WifiSwitch, false);
-        if (object_ok(aidogui_ui.networkdark.Value148)) lv_obj_set_style_text_font(aidogui_ui.networkdark.Value148, &ui_font_prompt_cn_14, 0);
+        polish_network_labels(aidogui_ui.networkdark.WifiLabel, aidogui_ui.networkdark.Value148);
         break;
     case SCR_NETWORK_LIGHT:
         style_switch_widget(aidogui_ui.networklight.WifiSwitch, true);
-        if (object_ok(aidogui_ui.networklight.Value148)) lv_obj_set_style_text_font(aidogui_ui.networklight.Value148, &ui_font_prompt_cn_14, 0);
+        polish_network_labels(aidogui_ui.networklight.WifiLabel, aidogui_ui.networklight.Value148);
         break;
     case SCR_BLE_DARK:
         style_switch_widget(aidogui_ui.bledark.BleSwitch, false);
@@ -1189,6 +1257,7 @@ static void focus_ring_hide(void)
 {
     if (object_ok(s_focus_ring)) lv_obj_add_flag(s_focus_ring, LV_OBJ_FLAG_HIDDEN);
     s_focus_target = NULL;
+    s_focus_ring_placed = false;
 }
 
 static void focus_ring_position(void)
@@ -1208,8 +1277,17 @@ static void focus_ring_position(void)
     if (x + w > UI_WIDTH) x = UI_WIDTH - w;
     if (y + h > UI_HEIGHT) y = UI_HEIGHT - h;
 
+    if (s_focus_ring_placed && s_focus_ring_cache[0] == x && s_focus_ring_cache[1] == y &&
+        s_focus_ring_cache[2] == w && s_focus_ring_cache[3] == h) {
+        return;
+    }
     lv_obj_set_pos(s_focus_ring, x, y);
     lv_obj_set_size(s_focus_ring, w, h);
+    s_focus_ring_cache[0] = x;
+    s_focus_ring_cache[1] = y;
+    s_focus_ring_cache[2] = w;
+    s_focus_ring_cache[3] = h;
+    s_focus_ring_placed = true;
 }
 
 static void focus_update(bool animate)
@@ -1437,12 +1515,12 @@ static void toast_timer_cb(lv_timer_t *timer)
     s_toast = NULL;
 }
 
-static void show_toast(const char *text)
+static void show_toast_theme(const char *text, bool light)
 {
     if (text == NULL) return;
     toast_delete();
-    bool light = screen_uses_light(s_screen_id);
     s_toast = lv_obj_create(lv_layer_top());
+    bind_delete_guard(s_toast);
     lv_obj_remove_style_all(s_toast);
     lv_obj_set_size(s_toast, 212, 30);
     lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -10);
@@ -1465,6 +1543,11 @@ static void show_toast(const char *text)
     lv_obj_fade_in(s_toast, 100, 0);
     s_toast_timer = lv_timer_create(toast_timer_cb, 1450, NULL);
     lv_timer_set_repeat_count(s_toast_timer, 1);
+}
+
+static void show_toast(const char *text)
+{
+    show_toast_theme(text, screen_uses_light(s_screen_id));
 }
 
 static void finish_edit_mode(bool commit)
@@ -1548,13 +1631,32 @@ static void confirm_execute(void)
     close_confirm();
     if (action == CONFIRM_RESET) {
         settings_reset_defaults();
+        const app_settings_t *s = settings_get();
+        /* 恢复默认后要把主题、联网开关、风扇状态一起落回硬件与界面，
+         * 否则界面还停在旧主题/旧开关上，与 NVS 内容对不上。 */
+        s_light_theme = s->light_theme;
+        s_fan_is_light = s->light_theme;
+        net_wifi_set_enabled(s->wifi_enabled);
+        net_ble_set_enabled(s->ble_enabled);
+        fan_apply_idle();
         audio_prompt_play(AUDIO_PROMPT_SETTINGS_SAVED);
-        bsp_backlight_set(settings_get()->brightness);
-        lcd_set_rotation(settings_get()->rotation);
+        bsp_backlight_set(s->brightness);
+        lcd_set_rotation(s->rotation);
         lv_obj_invalidate(lv_screen_active());
         lv_obj_invalidate(lv_layer_top());
         refresh_values_for(s_screen_id);
-        show_toast("已恢复默认");
+        /* 默认主题可能和当前系统页相反，先切到目标主题页，再按目标主题弹 toast，
+         * 避免浅色页切深色后 toast 仍是浅色配色。 */
+        ui_screen_id_t theme_target = s_screen_id;
+        if (s_screen_id == SCR_SYSTEM_LIGHT && !s_light_theme) {
+            theme_target = SCR_SYSTEM_DARK;
+        } else if (s_screen_id == SCR_SYSTEM_DARK && s_light_theme) {
+            theme_target = SCR_SYSTEM_LIGHT;
+        }
+        if (theme_target != s_screen_id) {
+            navigate_to(theme_target, LV_SCREEN_LOAD_ANIM_NONE);
+        }
+        show_toast_theme("已恢复默认", s_light_theme);
     } else if (action == CONFIRM_REBOOT) {
         esp_restart();
     }
@@ -1570,6 +1672,7 @@ static void open_confirm(confirm_mode_t mode)
     focus_ring_hide();
 
     s_confirm_overlay = lv_obj_create(lv_layer_top());
+    bind_delete_guard(s_confirm_overlay);
     lv_obj_remove_style_all(s_confirm_overlay);
     lv_obj_set_size(s_confirm_overlay, UI_WIDTH, UI_HEIGHT);
     lv_obj_set_pos(s_confirm_overlay, 0, 0);
@@ -1682,6 +1785,7 @@ static void open_history_overlay(void)
     const lv_color_t accent = light ? lv_color_hex(0x00798B) : lv_color_hex(0x55F2B6);
 
     s_history_overlay = lv_obj_create(lv_layer_top());
+    bind_delete_guard(s_history_overlay);
     lv_obj_remove_style_all(s_history_overlay);
     lv_obj_set_size(s_history_overlay, UI_WIDTH, UI_HEIGHT);
     lv_obj_set_pos(s_history_overlay, 0, 0);
@@ -1892,6 +1996,84 @@ static void cancel_measurement(void)
     navigate_home();
 }
 
+/* ------------------------- UTF-8 文本安全处理 ------------------------- */
+
+/* 解出一个 UTF-8 码点，*cursor 前进到下一个字符。
+ * 返回 0 表示字符串结束，UTF8_INVALID_CP 表示字节序列非法。 */
+#define UTF8_INVALID_CP 0xFFFFFFFFu
+
+static uint32_t utf8_next_codepoint(const char **cursor)
+{
+    const unsigned char *p = (const unsigned char *)*cursor;
+    if (p == NULL || *p == '\0') return 0U;
+
+    uint32_t cp;
+    int len;
+    if (*p < 0x80) { cp = *p; len = 1; }
+    else if ((*p & 0xE0) == 0xC0) { cp = (uint32_t)(*p & 0x1F); len = 2; }
+    else if ((*p & 0xF0) == 0xE0) { cp = (uint32_t)(*p & 0x0F); len = 3; }
+    else if ((*p & 0xF8) == 0xF0) { cp = (uint32_t)(*p & 0x07); len = 4; }
+    else { *cursor += 1; return UTF8_INVALID_CP; }
+
+    for (int i = 1; i < len; ++i) {
+        if ((p[i] & 0xC0) != 0x80) { *cursor += 1; return UTF8_INVALID_CP; }
+        cp = (cp << 6) | (uint32_t)(p[i] & 0x3F);
+    }
+    *cursor += len;
+    return cp;
+}
+
+/* 是否每个字符都在该字库里（缺字会显示豆腐块，例如任意中文热点名）。
+ * 非法 UTF-8（例如 GBK 编码的热点名）一律视为不可渲染。 */
+static bool font_can_render_utf8(const lv_font_t *font, const char *s)
+{
+    if (font == NULL || s == NULL || s[0] == '\0') return false;
+
+    const char *p = s;
+    lv_font_glyph_dsc_t dsc;
+    uint32_t cp;
+    while ((cp = utf8_next_codepoint(&p)) != 0U) {
+        if (cp == UTF8_INVALID_CP) return false;
+        memset(&dsc, 0, sizeof(dsc));
+        if (!lv_font_get_glyph_dsc(font, &dsc, cp, 0)) return false;
+        if (dsc.is_placeholder) return false;
+    }
+    return true;
+}
+
+/* 按 UTF-8 字符边界截断（绝不劈开多字节字符）。 */
+static void utf8_truncate_copy(char *dst, size_t dst_size, const char *src, size_t max_chars)
+{
+    if (dst == NULL || dst_size == 0) return;
+    dst[0] = '\0';
+    if (src == NULL || max_chars == 0) return;
+
+    size_t used = 0;
+    size_t chars = 0;
+    const char *p = src;
+    while (*p != '\0' && chars < max_chars) {
+        const char *next = p;
+        const uint32_t cp = utf8_next_codepoint(&next);
+        if (cp == 0U || cp == UTF8_INVALID_CP) break;
+        const size_t len = (size_t)(next - p);
+        if (used + len + 1 > dst_size) break;
+        memcpy(dst + used, p, len);
+        used += len;
+        chars++;
+        p = next;
+    }
+    dst[used] = '\0';
+}
+
+static bool utf8_is_ascii(const char *s)
+{
+    if (s == NULL) return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; ++p) {
+        if (*p >= 0x80) return false;
+    }
+    return true;
+}
+
 static void refresh_network(ui_screen_id_t id)
 {
     bool enabled = net_wifi_enabled();
@@ -1900,9 +2082,25 @@ static void refresh_network(ui_screen_id_t id)
     const char *status = net_wifi_status_text();
     const char *ssid = net_wifi_ssid();
     const bool has_ssid = (ssid != NULL && ssid[0] != '\0');
-    char network_name[44];
+    const unsigned signal = (unsigned)net_wifi_signal();
+    char network_name[48];
     if (connected) {
-        snprintf(network_name, sizeof(network_name), "%.14s %u%%", has_ssid ? ssid : "Wi-Fi", (unsigned)net_wifi_signal());
+        /* 热点名先按码点截断（不能再拿 %.14s 劈断多字节 UTF-8），
+         * 再用字库校验：像 "优选家7楼" 这类未收录中文会显示豆腐块，
+         * 这种情况统一降级成字库 100% 覆盖的 "无线网络 XX%"。 */
+        bool use_ssid = has_ssid && font_can_render_utf8(&ui_font_prompt_cn_14, ssid);
+        if (use_ssid) {
+            char ssid_safe[40];
+            /* 138 px 宽、14 px 字库：ASCII 约 7 px/字符 → 12 个字符，
+             * 中文字符约 14 px → 7 个字符，都给 " XX%" 留出位置。 */
+            const size_t budget = utf8_is_ascii(ssid) ? 12U : 7U;
+            utf8_truncate_copy(ssid_safe, sizeof(ssid_safe), ssid, budget);
+            snprintf(network_name, sizeof(network_name), "%s %u%%", ssid_safe, signal);
+            if (!font_can_render_utf8(&ui_font_prompt_cn_14, network_name)) use_ssid = false;
+        }
+        if (!use_ssid) {
+            snprintf(network_name, sizeof(network_name), "无线网络 %u%%", signal);
+        }
     } else if (enabled) {
         snprintf(network_name, sizeof(network_name), "%s", has_ssid ? "Wi-Fi 连接中" : "Wi-Fi 未配网");
     } else {
@@ -2658,6 +2856,8 @@ static void input_timer_cb(lv_timer_t *timer)
 static void value_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
+    /* 兜底：切屏状态机若因动画事件丢失卡住，这里强制恢复，避免整机卡死。 */
+    _ui_screen_transition_watchdog();
     services_update();
     refresh_values_for(s_screen_id);
 }
@@ -2784,3 +2984,12 @@ void app_ui_screen_off(void)
     bsp_fan_set(0);
     bsp_backlight(false);
 }
+
+#ifdef APP_UI_SIM_HOOKS
+/* 仅 PC 仿真器使用：直接跳到指定屏幕，便于自动截图验收。 */
+void app_ui_sim_show_screen(int id)
+{
+    if (id <= SCR_NONE || id >= SCR_COUNT) return;
+    navigate_to((ui_screen_id_t)id, LV_SCREEN_LOAD_ANIM_NONE);
+}
+#endif

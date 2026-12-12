@@ -69,6 +69,7 @@ endforeach()
 # LV_CONF_INCLUDE_SIMPLE：让 LVGL 直接 #include "lv_conf.h"
 target_compile_definitions(olfaction_sim PRIVATE
     LV_CONF_INCLUDE_SIMPLE=1
+    APP_UI_SIM_HOOKS=1
     _CRT_SECURE_NO_WARNINGS
 )
 

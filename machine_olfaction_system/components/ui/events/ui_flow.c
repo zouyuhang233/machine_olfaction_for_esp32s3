@@ -187,7 +187,7 @@ aido_flow_value_t aido_flow_widget(aido_flow_state_t * s,lv_obj_t * object,const
 }
 /* 完整事件名由当前版本表生成，不能用少量手写枚举造成Run/C快照语义漂移。 */
 static const char * flow_event_name(lv_event_code_t code) {
-    switch(code) {
+    switch((int)code) {
         case 1: return "PRESSED";
         case 2: return "PRESSING";
         case 3: return "PRESS_LOST";

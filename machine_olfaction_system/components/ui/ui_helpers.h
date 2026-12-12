@@ -107,6 +107,9 @@ void _ui_screen_change(lv_obj_t ** target, int fademode, uint32_t speed, uint32_
 void _ui_screen_change_ex(lv_obj_t ** target, int fademode, uint32_t speed, uint32_t delay, bool auto_delete, bool clear_page);
 /* 删除活动屏幕前加载占位屏幕，删除后的对象字段由监听器同步清空。 */
 void _ui_screen_destroy(lv_obj_t ** target);
+/* 切屏状态机看门狗：超时未收到 SCREEN_LOADED 时强制恢复 busy，
+ * 由 UI 周期定时器调用，避免整机卡在"切屏中"。 */
+void _ui_screen_transition_watchdog(void);
 /* 正式屏幕加载后释放不再活动的占位屏幕。 */
 void _ui_release_fallback_screen(void);
 /* 绑定屏幕生命周期；临时页卸载时释放，重建后使用新的对象代数。 */
