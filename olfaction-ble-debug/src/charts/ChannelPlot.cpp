@@ -84,8 +84,12 @@ ChannelPlot::ChannelPlot(const QString &title, const QColor &color, QWidget *par
     m_axisY->setLabelFormat(QStringLiteral("%.2f"));
     m_axisY->setTickCount(4);
 
-    QFont tickFont(QStringLiteral("Microsoft YaHei UI"));
-    tickFont.setPointSize(8);
+    QFont tickFont;
+    tickFont.setFamilies({QStringLiteral("Inter"), QStringLiteral("HarmonyOS Sans SC"),
+                          QStringLiteral("Microsoft YaHei UI")});
+    tickFont.setPointSizeF(8.0);
+    tickFont.setHintingPreference(QFont::PreferNoHinting);
+    tickFont.setFeature(QFont::Tag("tnum"), 1);
     m_axisX->setLabelsFont(tickFont);
     m_axisY->setLabelsFont(tickFont);
 
@@ -558,9 +562,12 @@ void ChannelPlot::applyValueStyle()
 {
     if (!m_valueLabel)
         return;
-    QFont valueFont(QStringLiteral("Microsoft YaHei UI"));
-    valueFont.setPointSize(10);
-    valueFont.setBold(true);
+    QFont valueFont;
+    valueFont.setFamilies({QStringLiteral("Inter"), QStringLiteral("HarmonyOS Sans SC"),
+                           QStringLiteral("Microsoft YaHei UI")});
+    valueFont.setPointSizeF(9.5);
+    valueFont.setWeight(QFont::DemiBold);
+    valueFont.setFeature(QFont::Tag("tnum"), 1);
     m_valueLabel->setFont(valueFont);
     // 曲线同色实心胶囊 + 白字：深浅色主题下对比度都够，且一眼能对上哪条线
     m_valueLabel->setStyleSheet(

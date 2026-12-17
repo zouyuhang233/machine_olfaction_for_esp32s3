@@ -82,15 +82,20 @@ inline void paintHoverBubble(QPainter &p, const QPoint &anchor, const QSize &bou
                              const QString &title, const QColor &titleColor,
                              const QString &detail, const ChartTheme::Colors &colors)
 {
-    QFont titleFont(QStringLiteral("Microsoft YaHei UI"));
+    QFont titleFont;
+    titleFont.setFamilies({QStringLiteral("Inter"), QStringLiteral("HarmonyOS Sans SC"),
+                           QStringLiteral("Microsoft YaHei UI")});
     titleFont.setPointSizeF(8.5);
     titleFont.setWeight(QFont::DemiBold);
+    titleFont.setHintingPreference(QFont::PreferNoHinting);
 
-    QFont detailFont(QStringLiteral("Cascadia Mono"));
-    if (!detailFont.exactMatch())
-        detailFont = QFont(QStringLiteral("Consolas"));
+    QFont detailFont;
+    detailFont.setFamilies({QStringLiteral("Inter"), QStringLiteral("Cascadia Mono"),
+                            QStringLiteral("Consolas")});
     detailFont.setPointSizeF(8.5);
     detailFont.setWeight(QFont::Medium);
+    detailFont.setHintingPreference(QFont::PreferNoHinting);
+    detailFont.setFeature(QFont::Tag("tnum"), 1);
 
     const QFontMetrics titleMetrics(titleFont);
     const QFontMetrics detailMetrics(detailFont);

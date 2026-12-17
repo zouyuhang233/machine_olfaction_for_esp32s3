@@ -1096,9 +1096,9 @@ void MainWindow::applyTheme()
     const QString subtle = m_dark ? QStringLiteral("#1B1B20") : QStringLiteral("#F2F3F5");
 
     const QString sheet = QStringLiteral(R"(
-        QWidget#root { background: %1; color: %2; }
+        QWidget#root { background: %1; color: %2; font-family: 'Inter', 'HarmonyOS Sans SC', 'Microsoft YaHei UI'; }
         QLabel { color: %2; background: transparent; }
-        QLabel#appTitle { font-family: 'Segoe UI Variable Display', 'Bahnschrift', 'Microsoft YaHei UI'; font-size: 24px; font-weight: 700; letter-spacing: 0.4px; }
+        QLabel#appTitle { font-family: 'Inter', 'HarmonyOS Sans SC', 'Microsoft YaHei UI'; font-size: 24px; font-weight: 700; letter-spacing: -0.3px; }
         QLabel#appSubtitle { color: %3; font-size: 11px; font-weight: 500; }
         QFrame#headerBar { background: transparent; border: none; border-bottom: 1px solid @HAIRLINE@; }
         QFrame#tabSegment { background: %9; border: 1px solid %6; border-radius: 13px; }
