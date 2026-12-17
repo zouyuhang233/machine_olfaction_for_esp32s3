@@ -3,15 +3,16 @@
 #include "charts/ChartStyle.h"
 #include "charts/ChartTheme.h"
 
-#include <QButtonGroup>
-#include <QComboBox>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QPainter>
-#include <QPainterPath>
+#include <QPropertyAnimation>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QShowEvent>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <cmath>
 
@@ -37,6 +38,227 @@ double channelValue(const SensorPoint &p, int channel)
 }
 
 } // namespace
+
+// ---------------------------------------------------------------- 自绘完美圆角药丸徽标
+
+PillBadge::PillBadge(const QString &text, QWidget *parent)
+    : QWidget(parent)
+    , m_text(text)
+{
+    QFont f(QStringLiteral("Microsoft YaHei UI"));
+    f.setPointSizeF(8.5);
+    f.setWeight(QFont::DemiBold);
+    f.setStyleStrategy(QFont::PreferAntialias);
+    setFont(f);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void PillBadge::setText(const QString &text)
+{
+    if (m_text == text)
+        return;
+    m_text = text;
+    updateGeometry();
+    update();
+}
+
+void PillBadge::setColors(const QColor &bg, const QColor &fg, const QColor &border)
+{
+    if (m_bg == bg && m_fg == fg && m_border == border)
+        return;
+    m_bg = bg;
+    m_fg = fg;
+    m_border = border;
+    update();
+}
+
+void PillBadge::setFontPointSize(qreal pt, QFont::Weight weight)
+{
+    QFont f = font();
+    f.setPointSizeF(pt);
+    f.setWeight(weight);
+    setFont(f);
+    updateGeometry();
+    update();
+}
+
+void PillBadge::setPadding(int padX, int padY)
+{
+    m_padX = padX;
+    m_padY = padY;
+    updateGeometry();
+    update();
+}
+
+QSize PillBadge::sizeHint() const
+{
+    const QFontMetrics fm(font());
+    const int w = fm.horizontalAdvance(m_text) + m_padX * 2 + 2;
+    const int h = qMax(20, fm.height() + m_padY * 2);
+    return QSize(w, h);
+}
+
+void PillBadge::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF r = QRectF(rect()).adjusted(0.6, 0.6, -0.6, -0.6);
+    const qreal radius = r.height() * 0.5;
+
+    p.setBrush(m_bg);
+    if (m_border.alpha() > 0)
+        p.setPen(QPen(m_border, 1.0));
+    else
+        p.setPen(Qt::NoPen);
+    p.drawRoundedRect(r, radius, radius);
+
+    p.setPen(m_fg);
+    p.setFont(font());
+    p.drawText(rect(), Qt::AlignCenter, m_text);
+}
+
+// ---------------------------------------------------------------- 带弹性滑动底托的胶囊 Tab 栏
+
+SlidingTabBar::SlidingTabBar(const QStringList &labels, QWidget *parent)
+    : QFrame(parent)
+{
+    setObjectName(QStringLiteral("segBar"));
+    setFixedHeight(34);
+
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(3, 3, 3, 3);
+    layout->setSpacing(2);
+
+    m_indicator = new QFrame(this);
+    m_indicator->setObjectName(QStringLiteral("segIndicator"));
+    m_indicator->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_indicator->hide();
+
+    m_anim = new QPropertyAnimation(m_indicator, "geometry", this);
+    m_anim->setDuration(220);
+    m_anim->setEasingCurve(QEasingCurve::OutCubic);
+
+    m_activeDots.fill(false, labels.size());
+    for (int i = 0; i < labels.size(); ++i) {
+        auto *btn = new QPushButton(labels.at(i), this);
+        btn->setObjectName(QStringLiteral("segTabBtn"));
+        btn->setFixedHeight(28);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setFocusPolicy(Qt::NoFocus);
+        connect(btn, &QPushButton::clicked, this, [this, i]() {
+            setCurrentIndex(i, true);
+            emit tabClicked(i);
+        });
+        m_buttons.append(btn);
+        layout->addWidget(btn);
+    }
+
+    m_indicator->lower();
+    refreshButtonStyles();
+}
+
+void SlidingTabBar::setCurrentIndex(int index, bool animate)
+{
+    if (index < -1 || index >= m_buttons.size())
+        return;
+    m_currentIndex = index;
+    refreshButtonStyles();
+    updateIndicator(animate);
+}
+
+void SlidingTabBar::setButtonText(int index, const QString &text)
+{
+    if (index < 0 || index >= m_buttons.size())
+        return;
+    m_buttons.at(index)->setText(text);
+    QTimer::singleShot(0, this, [this]() { updateIndicator(false); });
+}
+
+void SlidingTabBar::setButtonToolTip(int index, const QString &tip)
+{
+    if (index >= 0 && index < m_buttons.size())
+        m_buttons.at(index)->setToolTip(tip);
+}
+
+void SlidingTabBar::setActiveDot(int index, bool active)
+{
+    if (index < 0 || index >= m_activeDots.size())
+        return;
+    m_activeDots[index] = active;
+    refreshButtonStyles();
+}
+
+void SlidingTabBar::applyTheme(bool dark)
+{
+    m_dark = dark;
+    refreshButtonStyles();
+    updateIndicator(false);
+}
+
+void SlidingTabBar::resizeEvent(QResizeEvent *event)
+{
+    QFrame::resizeEvent(event);
+    updateIndicator(false);
+}
+
+void SlidingTabBar::showEvent(QShowEvent *event)
+{
+    QFrame::showEvent(event);
+    QTimer::singleShot(0, this, [this]() { updateIndicator(false); });
+}
+
+void SlidingTabBar::updateIndicator(bool animate)
+{
+    if (!m_indicator)
+        return;
+    if (m_currentIndex < 0 || m_currentIndex >= m_buttons.size()) {
+        m_indicator->hide();
+        return;
+    }
+
+    QPushButton *target = m_buttons.at(m_currentIndex);
+    const QRect rect = target->geometry();
+    if (rect.width() <= 0 || rect.height() <= 0)
+        return;
+
+    m_indicator->show();
+    m_indicator->lower();
+    for (QPushButton *btn : m_buttons)
+        btn->raise();
+
+    if (!animate || !m_anim || !m_indicator->isVisible() || m_indicator->geometry().width() <= 0) {
+        if (m_anim)
+            m_anim->stop();
+        m_indicator->setGeometry(rect);
+        return;
+    }
+
+    m_anim->stop();
+    m_anim->setStartValue(m_indicator->geometry());
+    m_anim->setEndValue(rect);
+    m_anim->start();
+}
+
+void SlidingTabBar::refreshButtonStyles()
+{
+    const QString activeFg = m_dark ? QStringLiteral("#FAFAFA") : QStringLiteral("#09090B");
+    const QString idleFg = m_dark ? QStringLiteral("#A1A1AA") : QStringLiteral("#71717A");
+    const QString hoverFg = m_dark ? QStringLiteral("#E4E4E7") : QStringLiteral("#18181B");
+    const QString dotColor = m_dark ? QStringLiteral("#34D399") : QStringLiteral("#059669");
+
+    for (int i = 0; i < m_buttons.size(); ++i) {
+        const bool selected = (i == m_currentIndex);
+        const bool lit = m_activeDots.at(i);
+        const QString fg = lit ? dotColor : (selected ? activeFg : idleFg);
+        const QString weight = (selected || lit) ? QStringLiteral("700") : QStringLiteral("600");
+        m_buttons.at(i)->setStyleSheet(
+            QStringLiteral("QPushButton { background: transparent; border: none; border-radius: 7px;"
+                           " padding: 0 11px; font-size: 11px; font-weight: %1; color: %2; }"
+                           "QPushButton:hover { color: %3; }")
+                .arg(weight, fg, lit ? dotColor : hoverFg));
+    }
+}
 
 // ---------------------------------------------------------------- 历史缓冲
 
@@ -92,7 +314,7 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
     layout->setContentsMargins(18, 15, 18, 12);
     layout->setSpacing(6);
 
-    // 标题栏：色点 + 名称 + 状态胶囊 + 右侧单位芯片
+    // 标题栏：色点 + 名称 + 全圆角状态药丸 + 右侧全圆角单位药丸
     auto *head = new QHBoxLayout;
     head->setContentsMargins(0, 0, 0, 0);
     head->setSpacing(8);
@@ -106,18 +328,20 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
     titleLabel->setObjectName(QStringLiteral("monitorCardTitle"));
     head->addWidget(titleLabel, 0, Qt::AlignVCenter);
 
-    m_badge = new QLabel(defaultBadge, this);
-    m_badge->setObjectName(QStringLiteral("sensorBadge"));
+    m_badge = new PillBadge(defaultBadge, this);
+    m_badge->setFontPointSize(8.0, QFont::DemiBold);
+    m_badge->setPadding(9, 2);
     head->addWidget(m_badge, 0, Qt::AlignVCenter);
 
     head->addStretch();
 
-    auto *unitLabel = new QLabel(unit, this);
-    unitLabel->setObjectName(QStringLiteral("unitChip"));
-    head->addWidget(unitLabel, 0, Qt::AlignVCenter);
+    m_unitBadge = new PillBadge(unit, this);
+    m_unitBadge->setFontPointSize(8.0, QFont::DemiBold);
+    m_unitBadge->setPadding(8, 2);
+    head->addWidget(m_unitBadge, 0, Qt::AlignVCenter);
     layout->addLayout(head);
 
-    // 数值行：主读数 + 趋势徽标 + 最小/均值/最大统计
+    // 数值行：主读数 + 全圆角趋势药丸 + 统计范围
     auto *readout = new QHBoxLayout;
     readout->setContentsMargins(0, 2, 0, 2);
     readout->setSpacing(10);
@@ -135,8 +359,9 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
     m_value->setTextInteractionFlags(Qt::TextSelectableByMouse);
     readout->addWidget(m_value, 0, Qt::AlignBaseline);
 
-    m_delta = new QLabel(QStringLiteral("—"), this);
-    m_delta->setObjectName(QStringLiteral("deltaBadge"));
+    m_delta = new PillBadge(QStringLiteral("—"), this);
+    m_delta->setFontPointSize(8.0, QFont::DemiBold);
+    m_delta->setPadding(8, 2);
     readout->addWidget(m_delta, 0, Qt::AlignVCenter);
 
     readout->addStretch();
@@ -148,7 +373,7 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
     readout->addWidget(m_range, 0, Qt::AlignVCenter);
     layout->addLayout(readout);
 
-    // 示波曲线区
+    // 示波曲线区（默认固定最耐看的渐变域风格）
     m_plot = new ChannelPlot(QString(), color, this);
     m_plot->setHoverMeta(title, unit);
     m_plot->setValueLabelVisible(false);
@@ -163,6 +388,7 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
     layout->addWidget(m_plot, 1);
 
     refreshBadgeStyle();
+    refreshUnitStyle();
     refreshDeltaStyle(0);
 }
 
@@ -170,7 +396,7 @@ void ChannelCard::paintEvent(QPaintEvent *event)
 {
     QFrame::paintEvent(event);
 
-    // 卡片顶部极细极光强调线条（柔和淡入淡出，呈现精密实验仪器辨识度）
+    // 卡片顶部极细通道主题色极光细边
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
@@ -183,7 +409,7 @@ void ChannelCard::paintEvent(QPaintEvent *event)
     QColor edge = m_color;
     edge.setAlpha(0);
     QColor core = m_color;
-    core.setAlpha(m_dark ? 200 : 170);
+    core.setAlpha(m_dark ? 185 : 155);
     lineGrad.setColorAt(0.0, edge);
     lineGrad.setColorAt(0.18, core);
     lineGrad.setColorAt(0.82, core);
@@ -191,7 +417,7 @@ void ChannelCard::paintEvent(QPaintEvent *event)
 
     p.setPen(Qt::NoPen);
     p.setBrush(lineGrad);
-    p.drawRoundedRect(QRectF(marginX, 1.0, barW, 2.2), 1.1, 1.1);
+    p.drawRoundedRect(QRectF(marginX, 1.0, barW, 2.0), 1.0, 1.0);
 }
 
 QString ChannelCard::formatNum(double value) const
@@ -203,36 +429,40 @@ QString ChannelCard::formatNum(double value) const
     return QString::number(value, 'f', m_decimals);
 }
 
+void ChannelCard::refreshUnitStyle()
+{
+    if (!m_unitBadge)
+        return;
+    if (m_dark) {
+        m_unitBadge->setColors(QColor(255, 255, 255, 16), QColor(161, 161, 170),
+                               QColor(255, 255, 255, 24));
+    } else {
+        m_unitBadge->setColors(QColor(244, 244, 245), QColor(113, 113, 122),
+                               QColor(228, 228, 231));
+    }
+}
+
 void ChannelCard::refreshBadgeStyle()
 {
     if (!m_badge)
         return;
 
-    QString bg;
-    QString fg;
-    QString bd;
     if (m_badgeOk) {
-        bg = m_dark ? QStringLiteral("rgba(16, 185, 129, 0.16)")
-                    : QStringLiteral("rgba(16, 185, 129, 0.10)");
-        fg = m_dark ? QStringLiteral("#34D399") : QStringLiteral("#047857");
-        bd = m_dark ? QStringLiteral("rgba(16, 185, 129, 0.30)")
-                    : QStringLiteral("rgba(16, 185, 129, 0.24)");
+        if (m_dark)
+            m_badge->setColors(QColor(16, 185, 129, 36), QColor(52, 211, 153), QColor(16, 185, 129, 72));
+        else
+            m_badge->setColors(QColor(16, 185, 129, 26), QColor(4, 120, 87), QColor(16, 185, 129, 62));
     } else if (m_badgeWarn) {
-        bg = m_dark ? QStringLiteral("rgba(245, 158, 11, 0.16)")
-                    : QStringLiteral("rgba(245, 158, 11, 0.11)");
-        fg = m_dark ? QStringLiteral("#FBBF24") : QStringLiteral("#B45309");
-        bd = m_dark ? QStringLiteral("rgba(245, 158, 11, 0.32)")
-                    : QStringLiteral("rgba(245, 158, 11, 0.26)");
+        if (m_dark)
+            m_badge->setColors(QColor(245, 158, 11, 38), QColor(251, 191, 36), QColor(245, 158, 11, 76));
+        else
+            m_badge->setColors(QColor(245, 158, 11, 28), QColor(180, 83, 9), QColor(245, 158, 11, 66));
     } else {
-        bg = m_dark ? QStringLiteral("rgba(148, 163, 184, 0.12)")
-                    : QStringLiteral("rgba(100, 116, 139, 0.08)");
-        fg = m_dark ? QStringLiteral("#94A3B8") : QStringLiteral("#64748B");
-        bd = m_dark ? QStringLiteral("rgba(148, 163, 184, 0.18)")
-                    : QStringLiteral("rgba(100, 116, 139, 0.16)");
+        if (m_dark)
+            m_badge->setColors(QColor(255, 255, 255, 16), QColor(161, 161, 170), QColor(255, 255, 255, 26));
+        else
+            m_badge->setColors(QColor(244, 244, 245), QColor(113, 113, 122), QColor(228, 228, 231));
     }
-    m_badge->setStyleSheet(
-        QStringLiteral("background:%1;color:%2;border:1px solid %3;border-radius:9px;padding:1px 8px;font-size:10px;font-weight:600;")
-            .arg(bg, fg, bd));
 }
 
 void ChannelCard::refreshDeltaStyle(int sign)
@@ -241,26 +471,26 @@ void ChannelCard::refreshDeltaStyle(int sign)
         return;
     m_lastDeltaSign = sign;
 
-    QString bg;
-    QString fg;
     if (sign > 0) {
-        bg = m_dark ? QStringLiteral("rgba(16, 185, 129, 0.14)") : QStringLiteral("rgba(16, 185, 129, 0.10)");
-        fg = m_dark ? QStringLiteral("#34D399") : QStringLiteral("#047857");
+        if (m_dark)
+            m_delta->setColors(QColor(16, 185, 129, 34), QColor(52, 211, 153));
+        else
+            m_delta->setColors(QColor(16, 185, 129, 24), QColor(4, 120, 87));
     } else if (sign < 0) {
-        bg = m_dark ? QStringLiteral("rgba(244, 63, 94, 0.15)") : QStringLiteral("rgba(244, 63, 94, 0.10)");
-        fg = m_dark ? QStringLiteral("#FB7185") : QStringLiteral("#BE123C");
+        if (m_dark)
+            m_delta->setColors(QColor(244, 63, 94, 36), QColor(251, 113, 133));
+        else
+            m_delta->setColors(QColor(244, 63, 94, 24), QColor(190, 18, 60));
     } else {
-        bg = m_dark ? QStringLiteral("rgba(148, 163, 184, 0.10)") : QStringLiteral("rgba(100, 116, 139, 0.08)");
-        fg = m_dark ? QStringLiteral("#94A3B8") : QStringLiteral("#64748B");
+        if (m_dark)
+            m_delta->setColors(QColor(255, 255, 255, 16), QColor(161, 161, 170));
+        else
+            m_delta->setColors(QColor(244, 244, 245), QColor(113, 113, 122));
     }
-    m_delta->setStyleSheet(
-        QStringLiteral("background:%1;color:%2;border-radius:7px;padding:2px 7px;font-size:10px;font-weight:600;")
-            .arg(bg, fg));
 }
 
 void ChannelCard::setStatusBadge(const QString &text, bool ok, bool warn)
 {
-    // 去重缓存：文字和状态都未变时零开销返回，避免每帧触发 Qt 样式重解析
     if (m_badgeText == text && m_badgeOk == ok && m_badgeWarn == warn)
         return;
     const bool styleChanged = (m_badgeOk != ok || m_badgeWarn != warn);
@@ -284,6 +514,7 @@ void ChannelCard::applyTheme(bool dark)
     m_dark = dark;
     m_lastDeltaSign = 99;
     refreshBadgeStyle();
+    refreshUnitStyle();
     refreshDeltaStyle(0);
     update();
     if (!m_plot)
@@ -354,7 +585,7 @@ MonitorPage::MonitorPage(SensorHistory *history, QWidget *parent)
     layout->setContentsMargins(0, 0, 2, 0);
     layout->setSpacing(12);
 
-    // 顶部示波控制台工具栏
+    // 顶部示波控制台工具栏：左侧标题 + 全圆角帧数药丸，右侧两组同款弹性滑动 Tab
     auto *head = new QHBoxLayout;
     head->setContentsMargins(2, 0, 2, 2);
     head->setSpacing(10);
@@ -363,97 +594,38 @@ MonitorPage::MonitorPage(SensorHistory *history, QWidget *parent)
     title->setObjectName(QStringLiteral("sectionTitle"));
     head->addWidget(title);
 
-    m_summary = new QLabel(QStringLiteral("等待设备数据…"), this);
-    m_summary->setObjectName(QStringLiteral("summaryChip"));
-    head->addWidget(m_summary);
+    m_summary = new PillBadge(QStringLiteral("等待设备数据…"), this);
+    m_summary->setFontPointSize(8.5, QFont::DemiBold);
+    m_summary->setPadding(10, 3);
+    head->addWidget(m_summary, 0, Qt::AlignVCenter);
     head->addStretch();
 
-    // 分段胶囊时间窗控制器（1m | 5m | 15m | 全部）
-    auto *windowSeg = new QFrame(this);
-    windowSeg->setObjectName(QStringLiteral("segBar"));
-    auto *windowLayout = new QHBoxLayout(windowSeg);
-    windowLayout->setContentsMargins(3, 3, 3, 3);
-    windowLayout->setSpacing(2);
-
-    m_windowGroup = new QButtonGroup(this);
-    m_windowGroup->setExclusive(true);
-    const QList<QPair<QString, double>> windows{
-        {QStringLiteral("1m"), 60.0},
-        {QStringLiteral("5m"), 300.0},
-        {QStringLiteral("15m"), 900.0},
-        {QStringLiteral("全部"), 0.0},
-    };
-    for (int i = 0; i < windows.size(); ++i) {
-        auto *btn = new QPushButton(windows.at(i).first, windowSeg);
-        btn->setObjectName(QStringLiteral("segItem"));
-        btn->setCheckable(true);
-        btn->setChecked(i == 1);
-        btn->setFixedHeight(26);
-        btn->setCursor(Qt::PointingHandCursor);
-        const double sec = windows.at(i).second;
-        connect(btn, &QPushButton::clicked, this, [this, sec]() {
-            onWindowSecondsSelected(sec);
-        });
-        m_windowGroup->addButton(btn, i);
-        windowLayout->addWidget(btn);
-    }
-    head->addWidget(windowSeg);
-
-    auto *styleCombo = new QComboBox(this);
-    styleCombo->setObjectName(QStringLiteral("deviceCombo"));
-    styleCombo->addItem(QStringLiteral("极简线"));
-    styleCombo->addItem(QStringLiteral("渐变域"));
-    styleCombo->addItem(QStringLiteral("密集格"));
-    styleCombo->setCurrentIndex(int(ChartStyle::Gradient));
-    styleCombo->setFixedHeight(32);
-    styleCombo->setMinimumWidth(84);
-    connect(styleCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
-        for (ChannelCard *card : m_cards) {
-            if (card->plot())
-                card->plot()->setChartStyle(ChartStyle(index));
-        }
+    // Tab 组 1：时间窗（1m | 5m | 15m | 全部），带弹性滑动底托
+    m_windowTabs = new SlidingTabBar(
+        {QStringLiteral("1m"), QStringLiteral("5m"), QStringLiteral("15m"), QStringLiteral("全部")},
+        this);
+    m_windowTabs->setCurrentIndex(1, false);
+    connect(m_windowTabs, &SlidingTabBar::tabClicked, this, [this](int idx) {
+        static constexpr double kWindows[] = {60.0, 300.0, 900.0, 0.0};
+        if (idx >= 0 && idx < 4)
+            onWindowSecondsSelected(kWindows[idx]);
     });
-    head->addWidget(styleCombo);
+    head->addWidget(m_windowTabs);
 
-    m_smoothToggle = new QPushButton(QStringLiteral("平滑"), this);
-    m_smoothToggle->setObjectName(QStringLiteral("toggleButton"));
-    m_smoothToggle->setCheckable(true);
-    m_smoothToggle->setChecked(false);
-    m_smoothToggle->setFixedHeight(32);
-    m_smoothToggle->setCursor(Qt::PointingHandCursor);
-    connect(m_smoothToggle, &QPushButton::toggled, this, [this](bool smooth) {
-        for (ChannelCard *card : m_cards) {
-            if (card->plot())
-                card->plot()->setSmooth(smooth);
-        }
-    });
-    head->addWidget(m_smoothToggle);
-
-    m_pauseToggle = new QPushButton(QStringLiteral("定格"), this);
-    m_pauseToggle->setObjectName(QStringLiteral("toggleButton"));
-    m_pauseToggle->setCheckable(true);
-    m_pauseToggle->setChecked(false);
-    m_pauseToggle->setFixedHeight(32);
-    m_pauseToggle->setCursor(Qt::PointingHandCursor);
-    m_pauseToggle->setToolTip(QStringLiteral("定格当前波形便于查看细节，后台照常记录新数据"));
-    connect(m_pauseToggle, &QPushButton::toggled, this, [this](bool paused) {
-        m_paused = paused;
-        m_pauseToggle->setText(paused ? QStringLiteral("恢复") : QStringLiteral("定格"));
-        if (!paused && m_dirty)
-            rebuild();
-    });
-    head->addWidget(m_pauseToggle);
-
-    auto *clearButton = new QPushButton(QStringLiteral("清空"), this);
-    clearButton->setObjectName(QStringLiteral("ghostButton"));
-    clearButton->setFixedHeight(32);
-    clearButton->setCursor(Qt::PointingHandCursor);
-    connect(clearButton, &QPushButton::clicked, this, &MonitorPage::clearHistory);
-    head->addWidget(clearButton);
+    // Tab 组 2：曲线控制（平滑 | 定格 | 清空），同款弹性滑动动效 Tab
+    m_actionTabs = new SlidingTabBar(
+        {QStringLiteral("平滑"), QStringLiteral("定格"), QStringLiteral("清空")},
+        this);
+    m_actionTabs->setCurrentIndex(-1, false);
+    m_actionTabs->setButtonToolTip(0, QStringLiteral("切换样条平滑 / 原始折线"));
+    m_actionTabs->setButtonToolTip(1, QStringLiteral("定格当前波形查看细节，后台照常记录数据"));
+    m_actionTabs->setButtonToolTip(2, QStringLiteral("清空当前所有通道历史曲线"));
+    connect(m_actionTabs, &SlidingTabBar::tabClicked, this, &MonitorPage::onActionTabClicked);
+    head->addWidget(m_actionTabs);
 
     layout->addLayout(head);
 
-    // 黄金 2 + 3 精密仪表盘（现代科学仪器色板）
+    // 黄金 2 + 3 精密仪表盘
     auto *topRow = new QHBoxLayout;
     topRow->setContentsMargins(0, 0, 0, 0);
     topRow->setSpacing(12);
@@ -486,6 +658,8 @@ MonitorPage::MonitorPage(SensorHistory *history, QWidget *parent)
 
     for (ChannelCard *card : m_cards)
         card->setWindowSeconds(m_windowSeconds);
+
+    refreshSummaryStyle();
 }
 
 void MonitorPage::showEvent(QShowEvent *event)
@@ -505,6 +679,44 @@ void MonitorPage::onWindowSecondsSelected(double seconds)
     rebuild();
 }
 
+void MonitorPage::onActionTabClicked(int index)
+{
+    if (index == 0) {
+        m_smooth = !m_smooth;
+        for (ChannelCard *card : m_cards) {
+            if (card->plot())
+                card->plot()->setSmooth(m_smooth);
+        }
+        m_actionTabs->setActiveDot(0, m_smooth);
+        if (!m_smooth) {
+            // 关闭平滑时若“定格”开着则滑到定格，否则留停片刻回位
+            if (m_paused)
+                m_actionTabs->setCurrentIndex(1, true);
+        }
+    } else if (index == 1) {
+        m_paused = !m_paused;
+        m_actionTabs->setButtonText(1, m_paused ? QStringLiteral("恢复") : QStringLiteral("定格"));
+        m_actionTabs->setActiveDot(1, m_paused);
+        if (!m_paused) {
+            if (m_dirty)
+                rebuild();
+            if (m_smooth)
+                m_actionTabs->setCurrentIndex(0, true);
+        }
+    } else if (index == 2) {
+        clearHistory();
+        // 滑块滑到“清空”完成视觉反馈后，若当前有激活开关则平滑滑回该开关
+        QTimer::singleShot(320, this, [this]() {
+            if (!m_actionTabs)
+                return;
+            if (m_paused)
+                m_actionTabs->setCurrentIndex(1, true);
+            else if (m_smooth)
+                m_actionTabs->setCurrentIndex(0, true);
+        });
+    }
+}
+
 void MonitorPage::clearHistory()
 {
     if (m_history)
@@ -522,11 +734,10 @@ void MonitorPage::appendSample()
     if (!m_history || m_history->count() == 0)
         return;
 
-    // 性能优化：当监测页不可见或处于“定格”状态时，仅标记脏状态，不白绘 5 张 QtCharts
     if (!isVisible() || m_paused) {
         m_dirty = true;
         if (m_paused) {
-            m_summary->setText(QStringLiteral("已定格 · 后台已收 %1 帧")
+            m_summary->setText(QStringLiteral("已定格 · 后台 %1 帧")
                                    .arg(m_history->count()));
         }
         return;
@@ -565,7 +776,6 @@ void MonitorPage::rebuild()
     const double lastSec = m_history->lastSeconds();
     const double minSec = m_windowSeconds > 0.0 ? (lastSec - m_windowSeconds) : -1e18;
 
-    // 批量抑制中间重绘，5 张卡片一次绘制完成，杜绝切页闪烁
     setUpdatesEnabled(false);
     for (int ch = 0; ch < m_cards.size(); ++ch) {
         QVector<QPointF> pts;
@@ -593,8 +803,6 @@ void MonitorPage::refreshReadouts()
     const double lastSec = m_history->lastSeconds();
     const double minSec = m_windowSeconds > 0.0 ? (lastSec - m_windowSeconds) : -1e18;
     const SensorPoint &latest = m_history->at(n - 1);
-
-    // 对比基准：约 10 帧前（10 秒滑动变化趋势），不足则对比首帧
     const int refIdx = qMax(0, n - 11);
 
     for (int ch = 0; ch < m_cards.size(); ++ch) {
@@ -630,6 +838,16 @@ void MonitorPage::refreshReadouts()
                            .arg(formatClock(lastSec)));
 }
 
+void MonitorPage::refreshSummaryStyle()
+{
+    if (!m_summary)
+        return;
+    if (m_dark)
+        m_summary->setColors(QColor(255, 255, 255, 16), QColor(161, 161, 170), QColor(255, 255, 255, 26));
+    else
+        m_summary->setColors(QColor(244, 244, 245), QColor(113, 113, 122), QColor(228, 228, 231));
+}
+
 void MonitorPage::updateSensorBadges(const QString &bmeEnvText, bool bmeEnvOk,
                                      const QString &bmeGasText, bool bmeGasOk, bool bmeGasWarn,
                                      const QString &scdText, bool scdOk, bool scdWarn)
@@ -658,6 +876,11 @@ void MonitorPage::applyTheme(bool dark)
 {
     m_dark = dark;
     ChartTheme::setDark(dark);
+    refreshSummaryStyle();
+    if (m_windowTabs)
+        m_windowTabs->applyTheme(dark);
+    if (m_actionTabs)
+        m_actionTabs->applyTheme(dark);
     for (ChannelCard *card : m_cards)
         card->applyTheme(dark);
 }

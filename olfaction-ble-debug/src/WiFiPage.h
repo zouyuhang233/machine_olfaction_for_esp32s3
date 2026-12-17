@@ -52,4 +52,7 @@ private:
     bool m_linkConnected = false;
     bool m_dark = false;
     bool m_pending = false;
+    bool m_hasDeviceWifiStatus = false;
+    QString m_lastWifiState;
+    QString m_lastWifiSsid;
 };

@@ -90,7 +90,6 @@ private:
     void updateStatusIndicator(const QString &colorHex, bool breathing);
     void updateModeIndicator(bool animate);
     void updateRailIndicator(bool animate);
-    void updateHeaderTelemetry(double gasKohm, double co2Ppm, double tempC, bool visible);
     void applyNativeWindowTheme();
 
     // 等比缩放：设计基准 1320x820，窗口变大时字号与控件一起放大
@@ -139,8 +138,6 @@ private:
     QComboBox *m_baudCombo = nullptr;
     QWidget *m_statusDot = nullptr;
     QLabel *m_statusLabel = nullptr;
-    QFrame *m_telemetryChip = nullptr;
-    QLabel *m_telemetryLabel = nullptr;
     QSyntaxHighlighter *m_logHighlighter = nullptr;
     QString m_statusBaseColor;
     QLabel *m_bleDeviceCountLabel = nullptr;

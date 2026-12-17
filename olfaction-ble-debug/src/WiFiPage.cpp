@@ -173,8 +173,22 @@ void WiFiPage::setLinkConnected(bool connected)
     if (!connected)
         m_pending = false;
     updateActionState();
-    if (!connected)
-        setStateText(QStringLiteral("设备未连接"), stateColorFor(m_dark, QString()));
+
+    // 区分“上位机 BLE/串口链路”与“设备自身 Wi-Fi 状态”：
+    // 已有设备 Wi-Fi 同步结果时，上位机断开不要误把 Wi-Fi 覆盖成“设备未连接”
+    if (!connected) {
+        if (m_hasDeviceWifiStatus && m_lastWifiState == QStringLiteral("connected")) {
+            setStateText(QStringLiteral("Wi-Fi 已连接（离线缓存）"),
+                         stateColorFor(m_dark, QStringLiteral("connected")));
+        } else if (!m_hasDeviceWifiStatus) {
+            setStateText(QStringLiteral("等待连接设备"), stateColorFor(m_dark, QString()));
+        }
+    } else if (m_hasDeviceWifiStatus && m_lastWifiState == QStringLiteral("connected")) {
+        setStateText(QStringLiteral("已连接"), stateColorFor(m_dark, QStringLiteral("connected")));
+    } else if (!m_hasDeviceWifiStatus) {
+        setStateText(QStringLiteral("正在同步 Wi-Fi 状态…"),
+                     stateColorFor(m_dark, QStringLiteral("connecting")));
+    }
 }
 
 void WiFiPage::updateActionState()
@@ -185,9 +199,15 @@ void WiFiPage::updateActionState()
     if (m_applyButton) m_applyButton->setEnabled(enabled && !m_pending);
     if (m_refreshButton) m_refreshButton->setEnabled(enabled);
     if (m_localButton) m_localButton->setEnabled(true);
-    if (m_linkHint)
-        m_linkHint->setText(enabled ? QStringLiteral("设备已连接，可以下发")
-                                    : QStringLiteral("先在左侧连接设备（BLE 或串口）"));
+    if (m_linkHint) {
+        if (enabled) {
+            m_linkHint->setText(QStringLiteral("设备已连接，可实时查看或下发配置"));
+        } else if (m_hasDeviceWifiStatus) {
+            m_linkHint->setText(QStringLiteral("上位机未连线 · 下方保留上次同步的设备 Wi-Fi 状态"));
+        } else {
+            m_linkHint->setText(QStringLiteral("先在左侧连接设备（BLE 或串口）"));
+        }
+    }
 }
 
 void WiFiPage::setStateText(const QString &text, const QString &color)
@@ -202,23 +222,33 @@ void WiFiPage::setStateText(const QString &text, const QString &color)
 void WiFiPage::setDeviceStatus(const QString &state, const QString &ssid, const QString &ip, int rssi)
 {
     m_pending = false;
+    m_hasDeviceWifiStatus = true;
+    m_lastWifiState = state;
+    m_lastWifiSsid = ssid;
     updateActionState();
 
+    // 兜底识别：如果固件已上报合法 IP（且非 0.0.0.0）与 SSID，即视为已连接
+    const bool ipValid = !ip.isEmpty() && ip != QStringLiteral("0.0.0.0") && ip != QStringLiteral("--");
+    const QString effectiveState = (state == QStringLiteral("connected") || (state.isEmpty() && ipValid))
+                                       ? QStringLiteral("connected")
+                                       : state;
+    m_lastWifiState = effectiveState;
+
     QString text;
-    if (state == QStringLiteral("connected")) {
+    if (effectiveState == QStringLiteral("connected")) {
         text = QStringLiteral("已连接");
-    } else if (state == QStringLiteral("connecting")) {
+    } else if (effectiveState == QStringLiteral("connecting")) {
         text = QStringLiteral("正在连接…");
-    } else if (state == QStringLiteral("failed")) {
+    } else if (effectiveState == QStringLiteral("failed")) {
         text = QStringLiteral("连接失败");
     } else {
         text = QStringLiteral("未配置");
     }
-    setStateText(text, stateColorFor(m_dark, state));
+    setStateText(text, stateColorFor(m_dark, effectiveState));
 
     QStringList parts;
     parts << (ssid.isEmpty() ? QStringLiteral("SSID：--") : QStringLiteral("SSID：%1").arg(ssid));
-    if (state == QStringLiteral("connected"))
+    if (effectiveState == QStringLiteral("connected") || ipValid)
         parts << QStringLiteral("IP：%1").arg(ip.isEmpty() ? QStringLiteral("--") : ip);
     if (rssi != 0)
         parts << QStringLiteral("信号：%1 dBm").arg(rssi);
