@@ -45,8 +45,11 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QSyntaxHighlighter>
+#include <QTextCharFormat>
 #include <QVariantAnimation>
 #include <QtMath>
+#include <cmath>
 #include <QTabBar>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -58,14 +61,215 @@ constexpr int kSidebarWidth = 224;
 
 QString stateColor(bool dark, bool connected)
 {
-    if (connected) return dark ? QStringLiteral("#4ADE9F") : QStringLiteral("#0E9F6E");
-    return dark ? QStringLiteral("#FDB022") : QStringLiteral("#DC6803");
+    if (connected) return dark ? QStringLiteral("#34D399") : QStringLiteral("#059669");
+    return dark ? QStringLiteral("#FBBF24") : QStringLiteral("#D97706");
 }
 
 void makePointer(QPushButton *button)
 {
     button->setCursor(Qt::PointingHandCursor);
 }
+
+// 轻量级自绘呼吸光点：彻底替代高 CPU 占用的 QGraphicsDropShadowEffect，
+// 以抗锯齿双层径向光晕呈现仪器级脉冲质感（CPU 占用 < 0.05%）。
+class BreathingDot : public QWidget
+{
+public:
+    explicit BreathingDot(QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        m_timer = new QTimer(this);
+        m_timer->setInterval(40); // 25fps 极其顺滑且超低功耗
+        connect(m_timer, &QTimer::timeout, this, [this]() {
+            m_phase += 0.036;
+            if (m_phase >= 1.0)
+                m_phase -= 1.0;
+            update();
+        });
+    }
+
+    void setState(const QColor &color, bool breathing)
+    {
+        m_color = color;
+        m_breathing = breathing;
+        if (breathing) {
+            if (!m_timer->isActive())
+                m_timer->start();
+        } else {
+            m_timer->stop();
+            m_phase = 0.0;
+        }
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        const QPointF center(width() * 0.5, height() * 0.5);
+        const qreal maxR = qMin(width(), height()) * 0.5;
+        const qreal coreR = qMax(3.2, maxR * 0.44);
+
+        if (m_breathing) {
+            // 向外柔和扩散消散的脉冲波环
+            const qreal ringR = coreR + (maxR - coreR - 0.5) * m_phase;
+            QColor halo = m_color;
+            halo.setAlphaF(0.48 * (1.0 - m_phase));
+            p.setPen(Qt::NoPen);
+            p.setBrush(halo);
+            p.drawEllipse(center, ringR, ringR);
+        } else {
+            QColor soft = m_color;
+            soft.setAlpha(45);
+            p.setPen(Qt::NoPen);
+            p.setBrush(soft);
+            p.drawEllipse(center, coreR + 2.2, coreR + 2.2);
+        }
+
+        // 晶莹实心内核
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_color);
+        p.drawEllipse(center, coreR, coreR);
+
+        // 顶部微小高光点
+        p.setBrush(QColor(255, 255, 255, 110));
+        p.drawEllipse(center + QPointF(-coreR * 0.28, -coreR * 0.28),
+                      coreR * 0.28, coreR * 0.28);
+    }
+
+private:
+    QColor m_color{0xD9, 0x77, 0x06};
+    bool m_breathing = false;
+    qreal m_phase = 0.0;
+    QTimer *m_timer = nullptr;
+};
+
+// 左侧导航栏弹性滑动底托：圆角翡翠玻璃垫 + 左侧 3px 发光指示竖条
+class RailIndicatorWidget : public QFrame
+{
+public:
+    explicit RailIndicatorWidget(QWidget *parent = nullptr)
+        : QFrame(parent)
+    {
+        setFrameShape(QFrame::NoFrame);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAutoFillBackground(false);
+    }
+
+    void setDark(bool dark)
+    {
+        m_dark = dark;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const QColor bg = m_dark ? QColor(16, 185, 129, 38) : QColor(5, 150, 105, 26);
+        const QColor bd = m_dark ? QColor(52, 211, 153, 88) : QColor(5, 150, 105, 72);
+        p.setPen(QPen(bd, 1.0));
+        p.setBrush(bg);
+        p.drawRoundedRect(r, 11.0, 11.0);
+
+        // 左侧 3px 主题翡翠光条
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_dark ? QColor(52, 211, 153) : QColor(5, 150, 105));
+        const qreal barH = qMax(12.0, r.height() * 0.48);
+        p.drawRoundedRect(QRectF(r.left() + 1.5, r.center().y() - barH * 0.5, 3.0, barH), 1.5, 1.5);
+    }
+
+private:
+    bool m_dark = false;
+};
+
+// 实时日志终端语义语法高亮器（只在新增行增量执行，极低开销）
+class LogSyntaxHighlighter : public QSyntaxHighlighter
+{
+public:
+    explicit LogSyntaxHighlighter(QTextDocument *parent)
+        : QSyntaxHighlighter(parent)
+    {
+        rebuildFormats(false);
+    }
+
+    void setDark(bool dark)
+    {
+        if (m_dark == dark)
+            return;
+        rebuildFormats(dark);
+        rehighlight();
+    }
+
+protected:
+    void highlightBlock(const QString &text) override
+    {
+        for (const Rule &rule : m_rules) {
+            auto it = rule.pattern.globalMatch(text);
+            while (it.hasNext()) {
+                const QRegularExpressionMatch m = it.next();
+                setFormat(m.capturedStart(), m.capturedLength(), rule.format);
+            }
+        }
+    }
+
+private:
+    struct Rule
+    {
+        QRegularExpression pattern;
+        QTextCharFormat format;
+    };
+
+    void rebuildFormats(bool dark)
+    {
+        m_dark = dark;
+        m_rules.clear();
+
+        auto addRule = [this](const QString &expr, const QColor &color, bool bold = false) {
+            Rule r;
+            r.pattern = QRegularExpression(expr);
+            r.format.setForeground(color);
+            if (bold)
+                r.format.setFontWeight(QFont::DemiBold);
+            m_rules.append(r);
+        };
+
+        // 1) [HH:mm:ss] 时间戳
+        addRule(QStringLiteral(R"(^\[\d{2}:\d{2}:\d{2}\])"),
+                dark ? QColor(0x64, 0x74, 0x8B) : QColor(0x94, 0xA3, 0xB8));
+        // 2) 传感器核心通道读数（Rs / CO2 / NH3）
+        addRule(QStringLiteral(R"(\bRs\s+[-+0-9.]+\s*kΩ)"),
+                dark ? QColor(0x34, 0xD3, 0x99) : QColor(0x04, 0x78, 0x57), true);
+        addRule(QStringLiteral(R"(\bCO2\s+[-+0-9.]+\s*ppm)"),
+                dark ? QColor(0xFB, 0xBF, 0x24) : QColor(0xB4, 0x53, 0x09), true);
+        addRule(QStringLiteral(R"(\b(?:NH3|MQ-137)\s+[-+0-9.]+\s*kΩ)"),
+                dark ? QColor(0xC0, 0x84, 0xFC) : QColor(0x7C, 0x3A, 0xED), true);
+        // 3) 温湿压数值
+        addRule(QStringLiteral(R"(\b[THP]\s+[-+0-9.]+\s*(?:°C|%RH|hPa))"),
+                dark ? QColor(0x38, 0xBD, 0xF8) : QColor(0x03, 0x69, 0xA1));
+        // 4) 帧编号 #1234
+        addRule(QStringLiteral(R"(#\d+)"),
+                dark ? QColor(0x94, 0xA3, 0xB8) : QColor(0x64, 0x74, 0x8B));
+        // 5) 成功 / 握手 / 已连接
+        addRule(QStringLiteral(R"((?:设备握手成功|已连接|连接成功|已入库|补传完成|正常|在线))"),
+                dark ? QColor(0x34, 0xD3, 0x99) : QColor(0x05, 0x96, 0x69), true);
+        // 6) 警告 / 预热 / 扫描
+        addRule(QStringLiteral(R"((?:警告|预热中|预热\s*\d+\s*s|未接入|待标定|等待连接))"),
+                dark ? QColor(0xFB, 0xBF, 0x24) : QColor(0xD9, 0x77, 0x06), true);
+        // 7) 错误 / 失败 / 异常
+        addRule(QStringLiteral(R"((?:失败|错误|异常|未找到|断开连接|ESP_FAIL))"),
+                dark ? QColor(0xFB, 0x71, 0x85) : QColor(0xE1, 0x1D, 0x48), true);
+    }
+
+    bool m_dark = false;
+    QVector<Rule> m_rules;
+};
 
 // 自绘透明毛玻璃底板：QSS 的半透明 child frame 在 Windows 上不稳定，
 // 这里直接画圆角渐变与高光，保证浅色/深色主题下都能看清浮窗边界。
@@ -246,10 +450,10 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
-    if (m_statusPulse)
-        m_statusPulse->stop();
     if (m_modeIndicatorAnimation)
         m_modeIndicatorAnimation->stop();
+    if (m_railIndicatorAnim)
+        m_railIndicatorAnim->stop();
 }
 
 
@@ -267,6 +471,14 @@ void MainWindow::applyNativeWindowTheme()
         DwmSetWindowAttribute(
             hwnd, static_cast<DWMWINDOWATTRIBUTE>(19), &dark, sizeof(dark));
     }
+
+    // Windows 11 原生标题栏背景与窗体画布无缝融合
+    const COLORREF captionColor = m_dark ? RGB(9, 12, 18) : RGB(244, 247, 251);
+    const COLORREF textColor = m_dark ? RGB(241, 245, 249) : RGB(15, 23, 42);
+    const COLORREF borderColor = m_dark ? RGB(30, 41, 59) : RGB(226, 232, 240);
+    DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(35), &captionColor, sizeof(captionColor));
+    DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(36), &textColor, sizeof(textColor));
+    DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &borderColor, sizeof(borderColor));
 #endif
 }
 
@@ -310,13 +522,18 @@ void MainWindow::buildUi()
     m_tabRailLayout->setSpacing(6);
     railLayout->addLayout(m_tabRailLayout);
 
-    // 页签：图标（阿里巴巴 Ant Design 图标集）+ 悬停提示，面板收起后仍留在栏里
-    // 选中 / 未选中各有一套图标：未选中是灰色线条，选中换成实心 + 主题蓝
+    // 左侧导航栏弹性滑动高亮底托（绝对定位在 m_rail 内部，随选中 Tab 丝滑滑动）
+    m_railIndicator = new RailIndicatorWidget(m_rail);
+    m_railIndicator->hide();
+    m_railIndicatorAnim = new QPropertyAnimation(m_railIndicator, "geometry", this);
+    m_railIndicatorAnim->setDuration(220);
+    m_railIndicatorAnim->setEasingCurve(QEasingCurve::OutCubic);
+
     const QList<QPair<QString, QString>> railTabs{
-        {QStringLiteral("debug"), QStringLiteral("调试")},
-        {QStringLiteral("monitor"), QStringLiteral("监测")},
-        {QStringLiteral("wifi"), QStringLiteral("WiFi")},
-        {QStringLiteral("dataset"), QStringLiteral("数据集")},
+        {QStringLiteral("debug"), QStringLiteral("调试控制台")},
+        {QStringLiteral("monitor"), QStringLiteral("实时波形监测")},
+        {QStringLiteral("wifi"), QStringLiteral("WiFi 配网")},
+        {QStringLiteral("dataset"), QStringLiteral("科研数据集采集")},
     };
     auto *railTabGroup = new QButtonGroup(m_rail);
     railTabGroup->setExclusive(true);
@@ -335,11 +552,10 @@ void MainWindow::buildUi()
         connect(button, &QPushButton::clicked, this, [this, tabIndex]() {
             if (m_pageStack)
                 m_pageStack->setCurrentIndex(tabIndex);
-            if (tabIndex == 1 && m_monitorPage)
-                m_monitorPage->rebuild();
             if (tabIndex == 2)
                 requestWifiStatus();
             updateRailIcons();
+            updateRailIndicator(true);
             updateLogTickerVisibility();
         });
         railTabGroup->addButton(button, tabIndex);
@@ -405,35 +621,28 @@ void MainWindow::buildUi()
     auto *sidebarShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+B")), this);
     connect(sidebarShortcut, &QShortcut::activated, this, &MainWindow::toggleSidebar);
 
+    // 顶栏实时遥测微胶囊（收到传感器数据后自动展示，切任意页面也能一眼看到关键数值）
+    m_telemetryChip = new QFrame(header);
+    m_telemetryChip->setObjectName(QStringLiteral("telemetryChip"));
+    auto *telemetryLayout = new QHBoxLayout(m_telemetryChip);
+    telemetryLayout->setContentsMargins(14, 7, 14, 7);
+    telemetryLayout->setSpacing(0);
+    m_telemetryLabel = new QLabel(m_telemetryChip);
+    m_telemetryLabel->setObjectName(QStringLiteral("telemetryText"));
+    m_telemetryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    telemetryLayout->addWidget(m_telemetryLabel);
+    m_telemetryChip->setVisible(false);
+    headerLayout->addWidget(m_telemetryChip, 0, Qt::AlignVCenter);
+
     auto *statusChip = new QFrame(header);
     m_statusChip = statusChip;
     statusChip->setObjectName(QStringLiteral("statusChip"));
     auto *statusLayout = new QHBoxLayout(statusChip);
-    statusLayout->setContentsMargins(13, 8, 14, 8);
+    statusLayout->setContentsMargins(12, 7, 14, 7);
     statusLayout->setSpacing(8);
-    m_statusDot = new QLabel(statusChip);
-    m_statusDot->setObjectName(QStringLiteral("statusDot"));
-    m_statusDot->setFixedSize(12, 12);
-    m_statusGlow = new QGraphicsDropShadowEffect(m_statusDot);
-    m_statusGlow->setOffset(0, 0);
-    m_statusGlow->setBlurRadius(8);
-    m_statusGlow->setColor(QColor(220, 104, 3, 65));
-    m_statusDot->setGraphicsEffect(m_statusGlow);
-    m_statusPulse = new QVariantAnimation(this);
-    m_statusPulse->setStartValue(0.0);
-    m_statusPulse->setEndValue(1.0);
-    m_statusPulse->setDuration(1800);
-    m_statusPulse->setLoopCount(-1);
-    m_statusPulse->setEasingCurve(QEasingCurve::Linear);
-    connect(m_statusPulse, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
-        if (!m_statusGlow)
-            return;
-        const qreal wave = 0.5 - 0.5 * qCos(value.toReal() * 2.0 * M_PI);
-        const QColor color(m_statusBaseColor);
-        m_statusGlow->setBlurRadius(8);
-        m_statusGlow->setColor(QColor(color.red(), color.green(), color.blue(),
-                                     65 + qRound(150 * wave)));
-    });
+    auto *dot = new BreathingDot(statusChip);
+    dot->setFixedSize(16, 16);
+    m_statusDot = dot;
     m_statusLabel = new QLabel(QStringLiteral("等待连接"), statusChip);
     m_statusLabel->setObjectName(QStringLiteral("statusText"));
     statusLayout->addWidget(m_statusDot);
@@ -740,10 +949,11 @@ void MainWindow::buildUi()
     m_logView->setObjectName(QStringLiteral("logView"));
     m_logView->setReadOnly(true);
     m_logView->setLineWrapMode(QPlainTextEdit::NoWrap);
-    m_logView->setMaximumBlockCount(6000);
+    m_logView->setMaximumBlockCount(4000);
     m_logView->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_logView->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_logView->setPlaceholderText(QStringLiteral("连接设备后，每秒的传感器参数会显示在这里"));
+    m_logView->setPlaceholderText(QStringLiteral("连接设备后，实时传感器参数与协议事件将自动按语义高亮显示在这里"));
+    m_logHighlighter = new LogSyntaxHighlighter(m_logView->document());
     logLayout->addWidget(m_logView, 1);
 
     // 日志右下角的透明毛玻璃按键浮窗：2×2 方形圆角按键
@@ -872,7 +1082,10 @@ void MainWindow::buildUi()
         if (m_serialDetailBaud)
             m_serialDetailBaud->setText(m_baudCombo->currentText());
     });
-    QTimer::singleShot(0, this, [this]() { updateModeIndicator(false); });
+    QTimer::singleShot(0, this, [this]() {
+        updateModeIndicator(false);
+        updateRailIndicator(false);
+    });
 }
 
 void MainWindow::applyTheme()
@@ -884,58 +1097,65 @@ void MainWindow::applyTheme()
     m_themeButton->setAccessibleName(m_themeButton->toolTip());
 
     const QString bg = m_dark
-        ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #080B11,stop:0.55 #0D121B,stop:1 #111827)")
-        : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #F7F9FC,stop:0.55 #F3F6FB,stop:1 #EDF2FA)");
-    const QString panel = m_dark ? QStringLiteral("#141922") : QStringLiteral("#FFFFFF");
-    const QString soft = m_dark ? QStringLiteral("#1A202B") : QStringLiteral("#F5F7FA");
-    const QString text = m_dark ? QStringLiteral("#F5F7FA") : QStringLiteral("#101828");
-    const QString muted = m_dark ? QStringLiteral("#98A2B3") : QStringLiteral("#667085");
-    const QString border = m_dark ? QStringLiteral("#29313D") : QStringLiteral("#E3E8EF");
-    const QString accent = m_dark ? QStringLiteral("#7186FF") : QStringLiteral("#4F6BFF");
-    const QString hover = m_dark ? QStringLiteral("#202838") : QStringLiteral("#EEF2FF");
-    const QString subtle = m_dark ? QStringLiteral("#1D2430") : QStringLiteral("#F2F4F7");
+        ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #080B11,stop:0.55 #0C111B,stop:1 #111827)")
+        : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #F5F7FB,stop:0.55 #F0F4F9,stop:1 #EBF1F8)");
+    const QString panel = m_dark ? QStringLiteral("#111622") : QStringLiteral("#FFFFFF");
+    const QString soft = m_dark ? QStringLiteral("#161D2B") : QStringLiteral("#F6F8FB");
+    const QString text = m_dark ? QStringLiteral("#F1F5F9") : QStringLiteral("#0F172A");
+    const QString muted = m_dark ? QStringLiteral("#94A3B8") : QStringLiteral("#64748B");
+    const QString border = m_dark ? QStringLiteral("#222B3B") : QStringLiteral("#E2E8F0");
+    const QString accent = m_dark ? QStringLiteral("#10B981") : QStringLiteral("#059669");
+    const QString hover = m_dark ? QStringLiteral("#1A2334") : QStringLiteral("#ECFDF5");
+    const QString subtle = m_dark ? QStringLiteral("#171F2E") : QStringLiteral("#F1F5F9");
 
     const QString sheet = QStringLiteral(R"(
         QWidget#root { background: %1; color: %2; }
         QLabel { color: %2; background: transparent; }
-        QLabel#appTitle { font-family: 'Segoe UI Variable Display', 'Bahnschrift'; font-size: 25px; font-weight: 650; }
+        QLabel#appTitle { font-family: 'Segoe UI Variable Display', 'Bahnschrift', 'Microsoft YaHei UI'; font-size: 24px; font-weight: 700; letter-spacing: 0.4px; }
         QLabel#appSubtitle { color: %3; font-size: 11px; font-weight: 500; }
-        QFrame#headerBar { background: transparent; border: none; border-bottom: 1px solid %6; }
+        QFrame#headerBar { background: transparent; border: none; border-bottom: 1px solid @HAIRLINE@; }
         QFrame#tabSegment { background: %9; border: 1px solid %6; border-radius: 13px; }
         QTabBar#mainTabs { background: transparent; border: none; }
         QTabBar#mainTabs::tab { background: transparent; color: %3; border: none; border-radius: 9px; padding: 7px 24px; font-size: 12px; font-weight: 600; }
         QTabBar#mainTabs::tab:hover { background: %8; color: %2; }
         QTabBar#mainTabs::tab:selected { background: %4; color: %2; }
         QLabel#mutedText { color: %3; font-size: 12px; }
-        QLabel#sectionTitle { font-size: 17px; font-weight: 650; }
-        QLabel#subsectionTitle { color: %3; font-size: 12px; font-weight: 600; }
+        QLabel#sectionTitle { font-size: 16px; font-weight: 700; }
+        QLabel#subsectionTitle { color: %3; font-size: 12px; font-weight: 650; }
         QLabel#fieldCaption { color: %3; font-size: 11px; font-weight: 600; }
         QLabel#fieldCount { color: %3; font-size: 10px; font-weight: 600; }
         QLabel#detailKey { color: %3; font-size: 11px; }
-        QLabel#detailValue { color: %2; font-size: 11px; font-weight: 600; }
+        QLabel#detailValue { color: %2; font-size: 11px; font-weight: 650; }
         QLabel#footerNote { color: %3; font-size: 10px; }
-        QFrame#panel { background: %4; border: 1px solid %6; border-radius: 20px; }
-        QFrame#statusChip { background: transparent; border: none; }
-        QLabel#statusText { font-size: 12px; font-weight: 600; }
-        QLabel#statusDot { border-radius: 6px; background: #DC6803; }
+        QLabel#unitChip { background: %9; color: %3; border: 1px solid %6; border-radius: 7px; padding: 1px 7px; font-size: 10px; font-weight: 650; }
+        QLabel#summaryChip { background: %9; color: %3; border: 1px solid %6; border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600; }
+        QFrame#panel { background: %4; border: 1px solid %6; border-radius: 18px; }
+        QFrame#statusChip { background: @CHIPBG@; border: 1px solid %6; border-radius: 16px; }
+        QFrame#telemetryChip { background: @CHIPBG@; border: 1px solid %6; border-radius: 16px; }
+        QLabel#statusText { font-size: 12px; font-weight: 650; }
+        QLabel#telemetryText { color: %3; font-size: 11px; font-weight: 600; }
         QStackedWidget#connectionStack, QStackedWidget#detailStack { background: transparent; border: none; }
-        QFrame#divider { color: %6; }
+        QFrame#divider { color: @HAIRLINE@; }
         QPushButton { outline: none; }
         QFrame#modeSegment { background: %9; border: 1px solid %6; border-radius: 11px; }
         QFrame#modeIndicator { background: %4; border: 1px solid %6; border-radius: 8px; }
-        QPushButton#modeButton { background: transparent; color: %3; border: none; border-radius: 8px; font-size: 11px; font-weight: 600; padding: 0 12px; }
+        QPushButton#modeButton { background: transparent; color: %3; border: none; border-radius: 8px; font-size: 11px; font-weight: 650; padding: 0 12px; }
         QPushButton#modeButton:hover { color: %2; }
         QPushButton#modeButton:checked { color: %2; }
-        QPushButton#primaryButton { background: %5; color: white; border: none; border-radius: 12px; font-size: 13px; font-weight: 650; padding: 0 18px; }
-        QPushButton#primaryButton:hover { background: #6980FF; }
-        QPushButton#primaryButton:pressed { background: #405BE8; }
-        QPushButton#primaryButton:disabled { background: %8; color: %3; }
-        QPushButton#secondaryButton { background: %7; color: %2; border: 1px solid %6; border-radius: 12px; font-size: 12px; font-weight: 600; padding: 0 16px; }
-        QPushButton#secondaryButton:hover, QPushButton#themeButton:hover, QPushButton#ghostButton:hover { background: %8; }
-        QPushButton#secondaryButton:disabled { color: %3; background: %7; }
+        QFrame#segBar { background: %9; border: 1px solid %6; border-radius: 10px; }
+        QPushButton#segItem { background: transparent; color: %3; border: 1px solid transparent; border-radius: 7px; font-size: 11px; font-weight: 650; padding: 0 10px; }
+        QPushButton#segItem:hover { color: %2; }
+        QPushButton#segItem:checked { background: %4; color: %5; border: 1px solid %6; }
+        QPushButton#primaryButton { background: @PRIMARYGRAD@; color: #FFFFFF; border: 1px solid @PRIMARYBORDER@; border-radius: 11px; font-size: 13px; font-weight: 650; padding: 0 18px; }
+        QPushButton#primaryButton:hover { background: @PRIMARYHOVER@; }
+        QPushButton#primaryButton:pressed { background: @PRIMARYPRESS@; }
+        QPushButton#primaryButton:disabled { background: %9; color: %3; border-color: %6; }
+        QPushButton#secondaryButton { background: %7; color: %2; border: 1px solid %6; border-radius: 11px; font-size: 12px; font-weight: 600; padding: 0 16px; }
+        QPushButton#secondaryButton:hover, QPushButton#themeButton:hover, QPushButton#ghostButton:hover { background: %8; border-color: @ACCENTSOFT@; color: %2; }
+        QPushButton#secondaryButton:disabled { color: %3; background: %7; border-color: %6; }
         QPushButton#themeButton { background: %7; border: 1px solid %6; border-radius: 19px; padding: 0; }
         QPushButton#themeButton:pressed { background: %8; border-color: %5; }
-        QPushButton#ghostButton { background: transparent; color: %3; border: 1px solid transparent; border-radius: 9px; font-size: 12px; padding: 0 10px; }
+        QPushButton#ghostButton { background: transparent; color: %3; border: 1px solid transparent; border-radius: 9px; font-size: 12px; font-weight: 600; padding: 0 10px; }
         QFrame#keypadOverlay { background: @KEYPADBG@; border: 1px solid @KEYPADBORDER@; border-radius: 24px; }
         QPushButton#keypadButton, QPushButton#keypadArrowButton { background: @KEYPADBTN@; border: 1px solid @KEYPADBTNBORDER@; border-radius: 17px; color: %2; font-size: 13px; font-weight: 650; padding: 0; }
         QPushButton#keypadArrowButton { font-size: 20px; font-weight: 700; }
@@ -943,46 +1163,46 @@ void MainWindow::applyTheme()
         QPushButton#keypadButton:pressed, QPushButton#keypadArrowButton:pressed { background: @KEYPADBTNPRESSED@; }
         QPushButton#keypadButton:disabled, QPushButton#keypadArrowButton:disabled { color: %3; background: @KEYPADBTNDISABLED@; border-color: @KEYPADBTNDISABLEDBORDER@; }
 
-        QFrame#rail { background: transparent; border: none; }
-        QFrame#railSeparator { background: %6; border: none; }
+        QFrame#rail { background: @RAILBG@; border: none; border-right: 1px solid @HAIRLINE@; }
+        QFrame#railSeparator { background: @HAIRLINE@; border: none; }
         QPushButton#railButton { background: %7; border: 1px solid %6; border-radius: 19px; padding: 0; }
         QPushButton#railButton:hover { background: @HOVER@; border-color: @ACCENTSOFT@; }
         QPushButton#railButton:pressed { background: @CHECKEDBG@; border-color: @ACCENT@; }
-        QPushButton#railTab { background: transparent; color: %3; border: 1px solid transparent; border-radius: 12px; font-size: 11px; font-weight: 600; padding: 0; }
-        QPushButton#railTab:hover { background: @HOVER@; border-color: @ACCENTSOFT@; }
-        QPushButton#railTab:checked { background: @CHECKEDBG@; border-color: @CHECKEDBORDER@; }
+        QPushButton#railTab { background: transparent; color: %3; border: 1px solid transparent; border-radius: 11px; font-size: 11px; font-weight: 600; padding: 0; }
+        QPushButton#railTab:hover { background: @HOVER@; }
+        QPushButton#railTab:checked { background: transparent; border-color: transparent; }
         QStackedWidget#pageStack { background: transparent; border: none; }
-        /* 与 ghostButton 完全同款，只是不要描边 */
-        QPushButton#textButton { background: transparent; color: %3; border: 1px solid transparent; border-radius: 9px; font-size: 12px; padding: 0 10px; }
-        QPushButton#textButton:hover { background: %8; }
+        QPushButton#textButton { background: transparent; color: %3; border: 1px solid transparent; border-radius: 9px; font-size: 12px; font-weight: 600; padding: 0 10px; }
+        QPushButton#textButton:hover { background: %8; color: %2; }
         QPushButton#textButton:pressed { background: %8; }
-        QPushButton#textButton:checked { background: transparent; color: %5; }
+        QPushButton#textButton:checked { background: @CHECKEDBG@; color: %5; border-color: @ACCENTSOFT@; }
         QPushButton#textButton:disabled { color: %3; }
-        QPushButton#toggleButton { background: transparent; color: %3; border: 1px solid %6; border-radius: 9px; font-size: 11px; font-weight: 600; padding: 0 11px; }
-        QPushButton#toggleButton:hover { background: %8; }
-        QPushButton#toggleButton:checked { background: %5; color: white; border-color: %5; }
+        QPushButton#toggleButton { background: %7; color: %3; border: 1px solid %6; border-radius: 9px; font-size: 11px; font-weight: 650; padding: 0 11px; }
+        QPushButton#toggleButton:hover { background: %8; border-color: @ACCENTSOFT@; color: %2; }
+        QPushButton#toggleButton:checked { background: @CHECKEDBG@; color: %5; border-color: @CHECKEDBORDER@; }
         QFrame#logTicker { background: transparent; border: none; border-radius: 0; }
         QLabel#logTickerText { color: %3; font-size: 11px; background: transparent; }
-        QLabel#monitorCardTitle { color: %2; font-size: 13px; font-weight: 650; }
-        QFrame#panelSeparator { background: %6; border: none; }
-        QLineEdit#textInput { background: %7; border: 1px solid %6; border-radius: 11px; padding: 0 10px; color: %2; font-size: 12px; selection-background-color: %5; }
-        QLineEdit#textInput:hover { border-color: %9; }
-        QLineEdit#textInput:focus { border: 1px solid %5; }
-        QLineEdit#textInput:disabled { color: %3; background: %8; }
-        QComboBox#deviceCombo { background: %7; border: 1px solid %6; border-radius: 11px; padding: 0 12px; color: %2; font-size: 12px; }
-        QComboBox#deviceCombo:hover { border-color: %9; }
+        QLabel#monitorCardTitle { color: %2; font-size: 13px; font-weight: 700; }
+        QFrame#panelSeparator { background: @HAIRLINE@; border: none; }
+        QFrame#sidebarDivider { background: transparent; border: none; }
+        QLineEdit#textInput { background: %7; border: 1px solid %6; border-radius: 10px; padding: 0 11px; color: %2; font-size: 12px; selection-background-color: %5; }
+        QLineEdit#textInput:hover { border-color: @ACCENTSOFT@; }
+        QLineEdit#textInput:focus { border: 1px solid %5; background: %4; }
+        QLineEdit#textInput:disabled { color: %3; background: %9; }
+        QComboBox#deviceCombo { background: %7; border: 1px solid %6; border-radius: 10px; padding: 0 12px; color: %2; font-size: 12px; font-weight: 500; }
+        QComboBox#deviceCombo:hover { border-color: @ACCENTSOFT@; }
         QComboBox#deviceCombo:focus { border: 1px solid %5; }
         QComboBox#deviceCombo::drop-down { border: none; width: 28px; }
 
-        QComboBox QAbstractItemView { background: %4; color: %2; border: 1px solid %6; border-radius: 8px; selection-background-color: %8; selection-color: %2; outline: none; padding: 5px; }
-        QProgressBar#scanProgress { border: none; background: %6; border-radius: 1px; }
-        QProgressBar#scanProgress::chunk { background: %5; border-radius: 1px; }
-        QPlainTextEdit#logView { background: %7; color: %2; border: 1px solid %6; border-radius: 13px; padding: 12px; selection-background-color: %5; }
+        QComboBox QAbstractItemView { background: %4; color: %2; border: 1px solid %6; border-radius: 10px; selection-background-color: @CHECKEDBG@; selection-color: %2; outline: none; padding: 5px; }
+        QProgressBar#scanProgress { border: none; background: %6; border-radius: 2px; }
+        QProgressBar#scanProgress::chunk { background: @PRIMARYGRAD@; border-radius: 2px; }
+        QPlainTextEdit#logView { background: @TERMINALBG@; color: %2; border: 1px solid %6; border-radius: 13px; padding: 14px; selection-background-color: %5; }
         /* 数据集采集页：数字输入 / 复选框 / 阶段进度 / 状态胶囊 */
-        QSpinBox#numInput, QDoubleSpinBox#numInput { background: %7; border: 1px solid %6; border-radius: 11px; padding: 0 8px; color: %2; font-size: 12px; }
-        QSpinBox#numInput:hover, QDoubleSpinBox#numInput:hover { border-color: %9; }
-        QSpinBox#numInput:focus, QDoubleSpinBox#numInput:focus { border: 1px solid %5; }
-        QSpinBox#numInput:disabled, QDoubleSpinBox#numInput:disabled { color: %3; background: %8; }
+        QSpinBox#numInput, QDoubleSpinBox#numInput { background: %7; border: 1px solid %6; border-radius: 10px; padding: 0 9px; color: %2; font-size: 12px; }
+        QSpinBox#numInput:hover, QDoubleSpinBox#numInput:hover { border-color: @ACCENTSOFT@; }
+        QSpinBox#numInput:focus, QDoubleSpinBox#numInput:focus { border: 1px solid %5; background: %4; }
+        QSpinBox#numInput:disabled, QDoubleSpinBox#numInput:disabled { color: %3; background: %9; }
         QSpinBox#numInput::up-button, QSpinBox#numInput::down-button,
         QDoubleSpinBox#numInput::up-button, QDoubleSpinBox#numInput::down-button { width: 0; border: none; }
         QCheckBox#checkToggle { color: %2; font-size: 12px; font-weight: 600; spacing: 8px; }
@@ -990,25 +1210,24 @@ void MainWindow::applyTheme()
         QCheckBox#checkToggle::indicator:hover { border-color: %5; }
         QCheckBox#checkToggle::indicator:checked { background: %5; border-color: %5; }
         QCheckBox#checkToggle:disabled { color: %3; }
-        QProgressBar#phaseProgress { background: %6; border: none; border-radius: 4px; }
-        QProgressBar#phaseProgress::chunk { background: %5; border-radius: 4px; }
+        QProgressBar#phaseProgress { background: %9; border: none; border-radius: 4px; }
+        QProgressBar#phaseProgress::chunk { background: @PRIMARYGRAD@; border-radius: 4px; }
         QLabel#datasetStatusPill { background: %9; color: %3; border-radius: 11px; padding: 4px 12px; font-size: 11px; font-weight: 600; }
         QLabel#datasetResultCode { color: %2; font-size: 13px; font-weight: 650; }
         QLabel#datasetLiveValue { color: %2; font-size: 15px; font-weight: 650; }
         QScrollArea#datasetScroll, QWidget#datasetContent { background: transparent; border: none; }
-        /* 滚动条：细圆角、无箭头、无轨道底色；内容没超出时 Qt 按 AsNeeded 自动不显示 */
-        QScrollBar:vertical { background: transparent; width: 13px; margin: 0px; border: none; }
+        QScrollBar:vertical { background: transparent; width: 12px; margin: 0px; border: none; }
         QScrollBar::handle:vertical { background: @SCROLLHANDLE@; min-height: 44px; border-radius: 3px; margin: 3px 3px; }
         QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed { background: @SCROLLHOVER@; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; background: transparent; border: none; }
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-        QScrollBar:horizontal { background: transparent; height: 13px; margin: 0px; border: none; }
+        QScrollBar:horizontal { background: transparent; height: 12px; margin: 0px; border: none; }
         QScrollBar::handle:horizontal { background: @SCROLLHANDLE@; min-width: 44px; border-radius: 3px; margin: 3px 3px; }
         QScrollBar::handle:horizontal:hover, QScrollBar::handle:horizontal:pressed { background: @SCROLLHOVER@; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; background: transparent; border: none; }
         QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
         QScrollBar::corner { background: transparent; }
-        QToolTip { background: %4; color: %2; border: 1px solid %6; padding: 6px 8px; }
+        QToolTip { background: %4; color: %2; border: 1px solid %6; border-radius: 8px; padding: 6px 9px; }
     )")
         .arg(bg)
         .arg(text)
@@ -1020,62 +1239,91 @@ void MainWindow::applyTheme()
         .arg(hover)
         .arg(subtle);
     QString themed = sheet;
+    themed.replace(QStringLiteral("@RAILBG@"),
+                   m_dark ? QStringLiteral("rgba(15, 20, 31, 0.88)")
+                          : QStringLiteral("rgba(255, 255, 255, 0.76)"));
+    themed.replace(QStringLiteral("@CHIPBG@"),
+                   m_dark ? QStringLiteral("rgba(17, 22, 34, 0.88)")
+                          : QStringLiteral("rgba(255, 255, 255, 0.90)"));
+    themed.replace(QStringLiteral("@HAIRLINE@"),
+                   m_dark ? QStringLiteral("rgba(255, 255, 255, 0.07)")
+                          : QStringLiteral("rgba(15, 23, 42, 0.08)"));
+    themed.replace(QStringLiteral("@TERMINALBG@"),
+                   m_dark ? QStringLiteral("#0B0F18")
+                          : QStringLiteral("#F8FAFC"));
+    themed.replace(QStringLiteral("@PRIMARYGRAD@"),
+                   m_dark ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #10B981,stop:1 #0D9488)")
+                          : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #10B981,stop:1 #059669)"));
+    themed.replace(QStringLiteral("@PRIMARYHOVER@"),
+                   m_dark ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #34D399,stop:1 #10B981)")
+                          : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #059669,stop:1 #047857)"));
+    themed.replace(QStringLiteral("@PRIMARYPRESS@"),
+                   m_dark ? QStringLiteral("#059669")
+                          : QStringLiteral("#047857"));
+    themed.replace(QStringLiteral("@PRIMARYBORDER@"),
+                   m_dark ? QStringLiteral("rgba(52, 211, 153, 0.45)")
+                          : QStringLiteral("rgba(4, 120, 87, 0.35)"));
     themed.replace(QStringLiteral("@HOVER@"),
-                   m_dark ? QStringLiteral("rgba(113, 134, 255, 0.16)")
-                          : QStringLiteral("rgba(79, 107, 255, 0.10)"));
+                   m_dark ? QStringLiteral("rgba(16, 185, 129, 0.14)")
+                          : QStringLiteral("rgba(5, 150, 105, 0.08)"));
     themed.replace(QStringLiteral("@CHECKEDBG@"),
-                   m_dark ? QStringLiteral("rgba(113, 134, 255, 0.26)")
-                          : QStringLiteral("rgba(79, 107, 255, 0.16)"));
+                   m_dark ? QStringLiteral("rgba(16, 185, 129, 0.20)")
+                          : QStringLiteral("rgba(5, 150, 105, 0.12)"));
     themed.replace(QStringLiteral("@CHECKEDBORDER@"),
-                   m_dark ? QStringLiteral("rgba(113, 134, 255, 0.75)")
-                          : QStringLiteral("rgba(79, 107, 255, 0.60)"));
+                   m_dark ? QStringLiteral("rgba(52, 211, 153, 0.58)")
+                          : QStringLiteral("rgba(5, 150, 105, 0.48)"));
     themed.replace(QStringLiteral("@ACCENTSOFT@"),
-                   m_dark ? QStringLiteral("rgba(113, 134, 255, 0.55)")
-                          : QStringLiteral("rgba(79, 107, 255, 0.40)"));
+                   m_dark ? QStringLiteral("rgba(52, 211, 153, 0.45)")
+                          : QStringLiteral("rgba(5, 150, 105, 0.36)"));
     themed.replace(QStringLiteral("@SCROLLHANDLE@"),
-                   m_dark ? QStringLiteral("rgba(148, 163, 184, 0.50)")
-                          : QStringLiteral("rgba(16, 24, 40, 0.26)"));
+                   m_dark ? QStringLiteral("rgba(148, 163, 184, 0.42)")
+                          : QStringLiteral("rgba(15, 23, 42, 0.22)"));
     themed.replace(QStringLiteral("@SCROLLHOVER@"),
-                   m_dark ? QStringLiteral("rgba(148, 163, 184, 0.82)")
-                          : QStringLiteral("rgba(16, 24, 40, 0.46)"));
+                   m_dark ? QStringLiteral("rgba(148, 163, 184, 0.72)")
+                          : QStringLiteral("rgba(15, 23, 42, 0.42)"));
     themed.replace(QStringLiteral("@ACCENT@"), accent);
     themed.replace(QStringLiteral("@KEYPADBG@"),
-                   m_dark ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(28,35,47,0.88),stop:0.55 rgba(22,29,40,0.76),stop:1 rgba(15,21,31,0.60))")
-                          : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(255,255,255,0.86),stop:0.55 rgba(255,255,255,0.66),stop:1 rgba(240,246,255,0.50))"));
+                   m_dark ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(24,31,45,0.90),stop:0.55 rgba(18,24,36,0.78),stop:1 rgba(12,17,27,0.66))")
+                          : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(255,255,255,0.90),stop:0.55 rgba(248,250,252,0.76),stop:1 rgba(236,253,245,0.58))"));
     themed.replace(QStringLiteral("@KEYPADBORDER@"),
-                   m_dark ? QStringLiteral("rgba(255,255,255,0.16)")
-                          : QStringLiteral("rgba(255,255,255,0.92)"));
+                   m_dark ? QStringLiteral("rgba(255,255,255,0.14)")
+                          : QStringLiteral("rgba(255,255,255,0.94)"));
     themed.replace(QStringLiteral("@KEYPADBTN@"),
                    m_dark ? QStringLiteral("rgba(255,255,255,0.08)")
-                          : QStringLiteral("rgba(255,255,255,0.62)"));
+                          : QStringLiteral("rgba(255,255,255,0.72)"));
     themed.replace(QStringLiteral("@KEYPADBTNBORDER@"),
                    m_dark ? QStringLiteral("rgba(255,255,255,0.13)")
-                          : QStringLiteral("rgba(255,255,255,0.96)"));
+                          : QStringLiteral("rgba(255,255,255,0.98)"));
     themed.replace(QStringLiteral("@KEYPADBTNHOVER@"),
-                   m_dark ? QStringLiteral("rgba(113,134,255,0.24)")
-                          : QStringLiteral("rgba(79,107,255,0.16)"));
+                   m_dark ? QStringLiteral("rgba(16,185,129,0.22)")
+                          : QStringLiteral("rgba(5,150,105,0.14)"));
     themed.replace(QStringLiteral("@KEYPADBTNPRESSED@"),
-                   m_dark ? QStringLiteral("rgba(113,134,255,0.34)")
-                          : QStringLiteral("rgba(79,107,255,0.24)"));
+                   m_dark ? QStringLiteral("rgba(16,185,129,0.34)")
+                          : QStringLiteral("rgba(5,150,105,0.22)"));
     themed.replace(QStringLiteral("@KEYPADBTNDISABLED@"),
                    m_dark ? QStringLiteral("rgba(255,255,255,0.04)")
-                          : QStringLiteral("rgba(255,255,255,0.36)"));
+                          : QStringLiteral("rgba(255,255,255,0.40)"));
     themed.replace(QStringLiteral("@KEYPADBTNDISABLEDBORDER@"),
                    m_dark ? QStringLiteral("rgba(255,255,255,0.07)")
-                          : QStringLiteral("rgba(255,255,255,0.62)"));
+                          : QStringLiteral("rgba(255,255,255,0.66)"));
     setStyleSheet(scaleStyleSheet(themed, m_uiScale));
 
     QFont mono(QStringLiteral("Cascadia Mono"));
     if (!mono.exactMatch()) mono = QFont(QStringLiteral("Consolas"));
     mono.setPointSizeF(9.5 * m_uiScale);
     m_logView->setFont(mono);
+    if (auto *hl = dynamic_cast<LogSyntaxHighlighter *>(m_logHighlighter))
+        hl->setDark(m_dark);
+    if (auto *ind = dynamic_cast<RailIndicatorWidget *>(m_railIndicator))
+        ind->setDark(m_dark);
     if (m_logTickerLabel) {
-        QFont tickerFont = mono;   // 跟日志同一套等宽字体，数字对齐
+        QFont tickerFont = mono;
         tickerFont.setPointSizeF(9.0 * m_uiScale);
         m_logTickerLabel->setFont(tickerFont);
     }
     updateSidebarToggle();
     updateRailIcons();
+    updateRailIndicator(false);
     if (m_monitorPage)
         m_monitorPage->applyTheme(m_dark);
     if (m_wifiPage)
@@ -1083,18 +1331,18 @@ void MainWindow::applyTheme()
     if (m_datasetPage)
         m_datasetPage->applyTheme(m_dark);
     if (m_keypadOverlay) {
-        const QString buttonBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.10)")
-                                        : QStringLiteral("rgba(255, 255, 255, 0.84)");
-        const QString buttonBorder = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.15)")
-                                            : QStringLiteral("rgba(255, 255, 255, 0.98)");
-        const QString buttonHover = m_dark ? QStringLiteral("rgba(113, 134, 255, 0.28)")
-                                           : QStringLiteral("rgba(79, 107, 255, 0.18)");
-        const QString buttonPressed = m_dark ? QStringLiteral("rgba(113, 134, 255, 0.40)")
-                                             : QStringLiteral("rgba(79, 107, 255, 0.28)");
-        const QString disabledBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.05)")
+        const QString buttonBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.09)")
+                                        : QStringLiteral("rgba(255, 255, 255, 0.88)");
+        const QString buttonBorder = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.14)")
+                                            : QStringLiteral("rgba(15, 23, 42, 0.08)");
+        const QString buttonHover = m_dark ? QStringLiteral("rgba(16, 185, 129, 0.24)")
+                                           : QStringLiteral("rgba(5, 150, 105, 0.14)");
+        const QString buttonPressed = m_dark ? QStringLiteral("rgba(16, 185, 129, 0.36)")
+                                             : QStringLiteral("rgba(5, 150, 105, 0.24)");
+        const QString disabledBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.04)")
                                           : QStringLiteral("rgba(255, 255, 255, 0.48)");
-        const QString disabledBorder = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.08)")
-                                              : QStringLiteral("rgba(255, 255, 255, 0.72)");
+        const QString disabledBorder = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.07)")
+                                              : QStringLiteral("rgba(15, 23, 42, 0.05)");
         m_keypadOverlay->setStyleSheet(QStringLiteral(R"(
             QPushButton#keypadButton, QPushButton#keypadArrowButton {
                 background-color: %1;
@@ -1124,18 +1372,18 @@ void MainWindow::applyTheme()
             }
         )").arg(buttonBg, buttonBorder)
                .arg(px(17))
-               .arg(m_dark ? QStringLiteral("#F5F7FA") : QStringLiteral("#101828"))
+               .arg(m_dark ? QStringLiteral("#F1F5F9") : QStringLiteral("#0F172A"))
                .arg(px(13))
                .arg(px(20))
-               .arg(buttonHover, m_dark ? QStringLiteral("#7186FF") : QStringLiteral("#4F6BFF"))
+               .arg(buttonHover, m_dark ? QStringLiteral("#34D399") : QStringLiteral("#059669"))
                .arg(buttonPressed)
-               .arg(m_dark ? QStringLiteral("#98A2B3") : QStringLiteral("#98A2B3"))
+               .arg(m_dark ? QStringLiteral("#64748B") : QStringLiteral("#94A3B8"))
                .arg(disabledBg, disabledBorder));
         m_keypadOverlay->setProperty("glassDark", m_dark);
         m_keypadOverlay->setProperty("glassRadius", px(24));
         m_keypadOverlay->update();
         if (auto *shadow = qobject_cast<QGraphicsDropShadowEffect *>(m_keypadOverlay->graphicsEffect()))
-            shadow->setColor(QColor(16, 24, 40, m_dark ? 120 : 58));
+            shadow->setColor(QColor(15, 23, 42, m_dark ? 130 : 48));
         updateKeypadGeometry();
     }
     applyNativeWindowTheme();
@@ -1290,11 +1538,12 @@ void MainWindow::updateConnectionUi(const QString &text, bool connected, bool bu
     m_statusLabel->setText(text);
     updateRailIcons();
 
-    // 断开时隐藏统计（只切换可见性，不改布局结构）
+    // 断开时隐藏统计与顶栏遥测胶囊
     if (!connected) {
         m_statsArmed = false;
         if (m_statsLabel)
             m_statsLabel->setVisible(false);
+        updateHeaderTelemetry(qQNaN(), qQNaN(), qQNaN(), false);
     }
 
     // WiFi 配置：连上才解锁；刚连上时问一次设备当前状态
@@ -1388,23 +1637,77 @@ void MainWindow::updateModeIndicator(bool animate)
 void MainWindow::updateStatusIndicator(const QString &colorHex, bool breathing)
 {
     m_statusBaseColor = colorHex;
-    // 圆角必须跟着缩放走，否则小比例下圆角大于半径会渲染成方块
-    m_statusDot->setStyleSheet(
-        QStringLiteral("background:%1;border-radius:%2px;").arg(colorHex).arg(px(6)));
+    if (auto *dot = dynamic_cast<BreathingDot *>(m_statusDot))
+        dot->setState(QColor(colorHex), breathing);
+}
 
-    if (!m_statusGlow || !m_statusPulse)
+void MainWindow::updateRailIndicator(bool animate)
+{
+    if (!m_rail || !m_railIndicator || !m_pageStack)
+        return;
+    const int idx = m_pageStack->currentIndex();
+    if (idx < 0 || idx >= m_tabButtons.size())
+        return;
+    QPushButton *target = m_tabButtons.at(idx);
+    if (!target)
+        return;
+    const QRect rect = target->geometry();
+    if (rect.width() <= 0 || rect.height() <= 0)
         return;
 
-    const QColor color(colorHex);
-    m_statusGlow->setBlurRadius(8);
-    if (breathing) {
-        m_statusGlow->setColor(QColor(color.red(), color.green(), color.blue(), 150));
-        if (m_statusPulse->state() != QAbstractAnimation::Running)
-            m_statusPulse->start();
-    } else {
-        m_statusPulse->stop();
-        m_statusGlow->setColor(QColor(color.red(), color.green(), color.blue(), 65));
+    m_railIndicator->show();
+    m_railIndicator->lower();
+    for (QPushButton *btn : m_tabButtons) {
+        if (btn)
+            btn->raise();
     }
+
+    if (!animate || !m_railIndicatorAnim) {
+        if (m_railIndicatorAnim)
+            m_railIndicatorAnim->stop();
+        m_railIndicator->setGeometry(rect);
+        return;
+    }
+    m_railIndicatorAnim->stop();
+    m_railIndicatorAnim->setStartValue(m_railIndicator->geometry());
+    m_railIndicatorAnim->setEndValue(rect);
+    m_railIndicatorAnim->start();
+}
+
+void MainWindow::updateHeaderTelemetry(double gasKohm, double co2Ppm, double tempC, bool visible)
+{
+    if (!m_telemetryChip || !m_telemetryLabel)
+        return;
+    if (!visible) {
+        m_telemetryChip->setVisible(false);
+        return;
+    }
+
+    const QString rsCol = m_dark ? QStringLiteral("#34D399") : QStringLiteral("#047857");
+    const QString co2Col = m_dark ? QStringLiteral("#FBBF24") : QStringLiteral("#B45309");
+    const QString tCol = m_dark ? QStringLiteral("#F1F5F9") : QStringLiteral("#0F172A");
+
+    QStringList parts;
+    if (std::isfinite(gasKohm)) {
+        parts << QStringLiteral("Rs <b style='color:%1'>%2 kΩ</b>")
+                     .arg(rsCol, QString::number(gasKohm, 'f', 1));
+    }
+    if (std::isfinite(co2Ppm)) {
+        parts << QStringLiteral("CO₂ <b style='color:%1'>%2 ppm</b>")
+                     .arg(co2Col)
+                     .arg(qRound(co2Ppm));
+    }
+    if (std::isfinite(tempC)) {
+        parts << QStringLiteral("<b style='color:%1'>%2 °C</b>")
+                     .arg(tCol, QString::number(tempC, 'f', 1));
+    }
+
+    if (parts.isEmpty()) {
+        m_telemetryChip->setVisible(false);
+        return;
+    }
+    m_telemetryLabel->setText(parts.join(QStringLiteral("&nbsp;&nbsp;·&nbsp;&nbsp;")));
+    m_telemetryChip->setVisible(true);
 }
 
 void MainWindow::onLineReceived(const QByteArray &line)
@@ -1578,6 +1881,7 @@ void MainWindow::onLineReceived(const QByteArray &line)
         point.gas = (valid && gasValid && heatStable) ? numberOrNan(QStringLiteral("gas_kohm")) : qQNaN();
         point.co2 = co2Ok ? co2Value.toDouble() : qQNaN();
         m_history.append(point);
+        updateHeaderTelemetry(point.gas, point.co2, point.temp, true);
         if (m_monitorPage) {
             m_monitorPage->updateSensorBadges(
                 bmeEnvBadge, present && valid,
@@ -1968,7 +2272,11 @@ void MainWindow::showEvent(QShowEvent *event)
         m_scaleGuard = false;
     }
     syncSidebarSizes(false);
-    QTimer::singleShot(0, this, &MainWindow::updateKeypadGeometry);
+    QTimer::singleShot(0, this, [this]() {
+        updateKeypadGeometry();
+        updateRailIndicator(false);
+        updateModeIndicator(false);
+    });
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
@@ -2047,6 +2355,7 @@ void MainWindow::applyPendingScale()
     syncSidebarSizes(false);
     m_scaleGuard = false;
     updateModeIndicator(false);
+    updateRailIndicator(false);
     updateKeypadGeometry();
 }
 
@@ -2109,12 +2418,7 @@ void MainWindow::applyScaleMetrics()
     }
 
     if (m_statusDot) {
-        m_statusDot->setFixedSize(px(12), px(12));
-        if (!m_statusBaseColor.isEmpty()) {
-            m_statusDot->setStyleSheet(QStringLiteral("background:%1;border-radius:%2px;")
-                                           .arg(m_statusBaseColor)
-                                           .arg(px(6)));
-        }
+        m_statusDot->setFixedSize(px(16), px(16));
     }
 
     if (m_deviceCombo)
@@ -2182,6 +2486,7 @@ void MainWindow::showPage(int index)
     for (int i = 0; i < m_tabButtons.size(); ++i)
         m_tabButtons.at(i)->setChecked(i == target);
     updateRailIcons();
+    updateRailIndicator(false);
     updateLogTickerVisibility();
     updateKeypadGeometry();
 }

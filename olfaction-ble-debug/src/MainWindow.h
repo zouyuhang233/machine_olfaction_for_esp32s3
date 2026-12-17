@@ -30,6 +30,7 @@ class QPropertyAnimation;
 class QResizeEvent;
 class QShowEvent;
 class QStackedWidget;
+class QSyntaxHighlighter;
 class QTimer;
 class QVariantAnimation;
 class QVBoxLayout;
@@ -88,6 +89,8 @@ private:
                             bool scanning, bool error);
     void updateStatusIndicator(const QString &colorHex, bool breathing);
     void updateModeIndicator(bool animate);
+    void updateRailIndicator(bool animate);
+    void updateHeaderTelemetry(double gasKohm, double co2Ppm, double tempC, bool visible);
     void applyNativeWindowTheme();
 
     // 等比缩放：设计基准 1320x820，窗口变大时字号与控件一起放大
@@ -134,10 +137,11 @@ private:
     QComboBox *m_deviceCombo = nullptr;
     QComboBox *m_serialPortCombo = nullptr;
     QComboBox *m_baudCombo = nullptr;
-    QLabel *m_statusDot = nullptr;
+    QWidget *m_statusDot = nullptr;
     QLabel *m_statusLabel = nullptr;
-    QGraphicsDropShadowEffect *m_statusGlow = nullptr;
-    QVariantAnimation *m_statusPulse = nullptr;
+    QFrame *m_telemetryChip = nullptr;
+    QLabel *m_telemetryLabel = nullptr;
+    QSyntaxHighlighter *m_logHighlighter = nullptr;
     QString m_statusBaseColor;
     QLabel *m_bleDeviceCountLabel = nullptr;
     QPlainTextEdit *m_logView = nullptr;
@@ -209,8 +213,10 @@ private:
     QTimer *m_scaleTimer = nullptr;
     bool m_scaleGuard = false;
 
-    // 左侧常驻图标栏
+    // 左侧常驻图标栏 + 弹性滑动指示底托
     QFrame *m_rail = nullptr;
+    QFrame *m_railIndicator = nullptr;
+    QPropertyAnimation *m_railIndicatorAnim = nullptr;
     QVBoxLayout *m_tabRailLayout = nullptr;
     QList<QPushButton *> m_tabButtons;
     QPushButton *m_railDebugTab = nullptr;

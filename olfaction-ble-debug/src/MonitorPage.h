@@ -10,9 +10,12 @@
 
 #include "charts/ChannelPlot.h"
 
+class QButtonGroup;
 class QComboBox;
 class QLabel;
+class QPaintEvent;
 class QPushButton;
+class QShowEvent;
 
 // 一帧采样：对应当前 BME690 + SCD41 双路 JSON 协议，无效值为 NaN（曲线断线、卡片显示 --）
 struct SensorPoint
@@ -44,7 +47,7 @@ private:
     static constexpr int kMaxPoints = 3600;
 };
 
-// 单通道仪表盘卡片：彩色指示点 + 标题 + 状态胶囊 + 大号读数 + 区间统计 + 渐变曲线
+// 单通道精密仪表卡片：顶部极光微光条 + 色点 + 状态胶囊 + 等宽读数 + 趋势徽标 + 统计 + 示波曲线
 class ChannelCard : public QFrame
 {
 public:
@@ -56,23 +59,31 @@ public:
     void setPoints(const QVector<QPointF> &points);
     void appendPoint(double x, double y);
     void clearData();
-    void setReadout(double value, double minValue, double maxValue);
+    void setReadout(double value, double delta, double minValue, double avgValue, double maxValue);
     void setStatusBadge(const QString &text, bool ok, bool warn = false);
     ChannelPlot *plot() const { return m_plot; }
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
 
 private:
     QString formatNum(double value) const;
     void refreshBadgeStyle();
+    void refreshDeltaStyle(int sign);
 
     QLabel *m_badge = nullptr;
     QLabel *m_value = nullptr;
+    QLabel *m_delta = nullptr;
     QLabel *m_range = nullptr;
     ChannelPlot *m_plot = nullptr;
     QColor m_color;
     int m_decimals = 2;
+    bool m_primary = false;
     bool m_dark = false;
     bool m_badgeOk = false;
     bool m_badgeWarn = false;
+    QString m_badgeText;
+    int m_lastDeltaSign = 99;
 };
 
 class MonitorPage : public QWidget
@@ -90,8 +101,11 @@ public:
                             const QString &scdText, bool scdOk, bool scdWarn);
     void resetBadges();
 
+protected:
+    void showEvent(QShowEvent *event) override;
+
 private slots:
-    void onWindowChanged(int index);
+    void onWindowSecondsSelected(double seconds);
     void clearHistory();
 
 private:
@@ -100,8 +114,11 @@ private:
     SensorHistory *m_history = nullptr;
     QVector<ChannelCard *> m_cards; // 0:Rs, 1:CO2, 2:Temp, 3:Humi, 4:Press
     QLabel *m_summary = nullptr;
-    QComboBox *m_windowCombo = nullptr;
+    QButtonGroup *m_windowGroup = nullptr;
     QPushButton *m_smoothToggle = nullptr;
+    QPushButton *m_pauseToggle = nullptr;
     double m_windowSeconds = 300.0;
     bool m_dark = false;
+    bool m_paused = false;
+    bool m_dirty = false;
 };

@@ -97,6 +97,9 @@ public:
     // 强制 Y 轴刻度按整数显示（例如 CO2 ppm）。
     void setForceIntegerY(bool forceInt);
 
+    // 悬停读数卡展示的通道名与单位（即使图表内置 title 为空也能完整显示）
+    void setHoverMeta(const QString &name, const QString &unit);
+
     double minWidth() const { return 210.0; }
     double minHeight() const { return 150.0; }
 
@@ -155,6 +158,8 @@ private:
     bool m_forceIntegerY = false;
     QPointF m_hoverPoint; // 命中的采样点（x=秒，y=值）
     QPoint m_hoverPixel;  // 鼠标位置（视口坐标）
+    QString m_hoverName;
+    QString m_hoverUnit;
 
     QChart *m_chart = nullptr;
     QXYSeries *m_series = nullptr;      // 当前可见的 series（直线或平滑）

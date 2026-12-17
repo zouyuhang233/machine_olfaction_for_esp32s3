@@ -44,12 +44,15 @@ ChannelPlot::ChannelPlot(const QString &title, const QColor &color, QWidget *par
     m_chart = new QChart();
     m_chart->legend()->hide();
     m_chart->setTitle(title); // 内置标题（居中），颜色由 Theme 统一给
-    // 底部留足空间，避免 X 轴刻度数字在紧凑卡片里被下边缘裁切一半
-    m_chart->setMargins(QMargins(4, 4, 12, 10));
+    m_chart->setMargins(QMargins(2, 4, 12, 8));
+    m_chart->setBackgroundRoundness(0);
+    m_chart->setBackgroundBrush(Qt::NoBrush);
+    m_chart->setBackgroundPen(Qt::NoPen);
 
     setChart(m_chart);
-    // 曲线开抗锯齿才不毛糙；16 路同屏若嫌卡就改回 false
     setRenderHint(QPainter::Antialiasing, true);
+    setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
+    setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, true);
     setMinimumSize(190, 110);
     // 尺寸完全交给 MonitorWidget 的曲线区自适应布局（按可用区域反推行列与格子大小）。
     // 不要再设 setMaximumWidth：自适应算出来的大图会被它截断，右边反而多出一块空白。
@@ -411,9 +414,9 @@ void ChannelPlot::applySeriesStyle()
 {
     if (!m_lineSeries || !m_splineSeries)
         return;
-    const double width = m_style == ChartStyle::Minimal   ? 1.6
-                         : m_style == ChartStyle::Dense   ? 1.4
-                                                          : 1.8;
+    const double width = m_style == ChartStyle::Minimal   ? 1.8
+                         : m_style == ChartStyle::Dense   ? 1.5
+                                                          : 2.1;
     QPen pen(m_color);
     pen.setWidthF(width);
     pen.setCapStyle(Qt::RoundCap);
@@ -509,19 +512,23 @@ void ChannelPlot::applyChartStyle()
         return;
     }
 
+    const bool dark = ChartTheme::isDark();
     QLinearGradient grad(0.0, 0.0, 0.0, 1.0);
     grad.setCoordinateMode(QGradient::ObjectBoundingMode);
     QColor top = m_color;
-    top.setAlphaF(0.30);
+    top.setAlphaF(dark ? 0.30 : 0.24);
+    QColor mid = m_color;
+    mid.setAlphaF(dark ? 0.10 : 0.07);
     QColor bottom = m_color;
     bottom.setAlphaF(0.0);
     grad.setColorAt(0.0, top);
+    grad.setColorAt(0.58, mid);
     grad.setColorAt(1.0, bottom);
 
     QColor glow = m_color;
-    glow.setAlpha(70);
+    glow.setAlpha(dark ? 68 : 48);
     QPen glowPen(glow);
-    glowPen.setWidthF(5.0);
+    glowPen.setWidthF(5.2);
     glowPen.setCapStyle(Qt::RoundCap);
     glowPen.setJoinStyle(Qt::RoundJoin);
 
@@ -648,6 +655,12 @@ void ChannelPlot::setForceIntegerY(bool forceInt)
         resetYRange();
 }
 
+void ChannelPlot::setHoverMeta(const QString &name, const QString &unit)
+{
+    m_hoverName = name;
+    m_hoverUnit = unit;
+}
+
 // 按 Y 量程跨度选小数位。原来的固定 "%.2f" 在大量程下会输出 65535.00 这种长标签，
 // 小图（190px 宽）里纵轴标签一长，绘图区就被挤掉一大块。这里只在量程很大时收窄。
 void ChannelPlot::applyYLabelFormat()
@@ -669,46 +682,64 @@ void ChannelPlot::applyYLabelFormat()
         m_axisY->setLabelFormat(fmt);
 }
 
-// 按当前模式重算 X/Y 量程并同步标记线。每追加一个点都会走这里，是热路径：能省的都别做
+// 按当前模式重算 X/Y 量程并同步标记线。热路径：零堆拷贝直接扫描 m_raw，且仅在范围实际变化时更新坐标轴。
 void ChannelPlot::rescale()
 {
-    if (activeSeries()->count() == 0)
+    if (m_raw.isEmpty())
         return;
 
-    // points() 是全量拷贝：点不丢，长跑时这里就是主要开销
-    const QList<QPointF> points = activeSeries()->points();
+    const double xFirst = m_raw.first().x();
+    const double xLast = m_raw.last().x();
+    const double span = qMax(0.0, xLast - xFirst);
+    const double win = m_maxWindowSec > 0.0 ? qMax(m_maxWindowSec, kMinWindowSec) : 0.0;
+
+    double xLo = 0.0;
+    double xHi = 0.0;
+    if (span < kMinWindowSec) {
+        const double pad = kMinWindowSec * 0.02;
+        xLo = xFirst - pad;
+        xHi = xFirst + kMinWindowSec + pad;
+    } else if (win > 0.0 && span > win) {
+        const double pad = win * 0.02;
+        xHi = xLast + pad;
+        xLo = xHi - win;
+    } else {
+        const double pad = span * 0.02;
+        xLo = xFirst - pad;
+        xHi = xLast + pad;
+    }
+    xLo = std::max(m_xFloorSec, xLo);
 
     if (m_yAxisMode == YAxisMode::FullScale) {
-        // 大量程：Y 轴钉在通道数据类型的满量程上，不随数据缩放 ——
-        // 曲线高度直接读作"占满量程多少"，各通道之间也能直接比高低。
         m_yMin = m_fullScaleMin;
         m_yMax = m_fullScaleMax;
-        if (m_axisY->min() != m_yMin || m_axisY->max() != m_yMax)
-            m_axisY->setRange(m_yMin, m_yMax); // 每帧都调会白重绘，先比一下
     } else {
         double yMin = std::numeric_limits<double>::max();
         double yMax = std::numeric_limits<double>::lowest();
-        for (const QPointF &p : points) {
-            if (!qIsFinite(p.y()))
-                continue; // 坏点不计入量程，否则会把轴范围带成 NaN
-            yMin = std::min(yMin, double(p.y()));
-            yMax = std::max(yMax, double(p.y()));
+        // 只扫描当前可视 X 窗内的原始点（m_raw 按 x 单调递增，用二分定位起点）
+        auto it = std::lower_bound(m_raw.cbegin(), m_raw.cend(), xLo,
+                                   [](const QPointF &p, double v) { return p.x() < v; });
+        if (it != m_raw.cbegin())
+            --it;
+        for (; it != m_raw.cend(); ++it) {
+            const double y = it->y();
+            if (!qIsFinite(y))
+                continue;
+            if (y < yMin) yMin = y;
+            if (y > yMax) yMax = y;
         }
-        if (yMin > yMax) // 窗口里全是坏点
+        if (yMin > yMax)
             return;
 
         if (qFuzzyCompare(yMin, yMax)) {
             yMin -= 1.0;
             yMax += 1.0;
         } else {
-            const double margin = (yMax - yMin) * 0.15; // 上下留白，波峰波谷不贴着边框
+            const double margin = (yMax - yMin) * 0.16;
             yMin -= margin;
             yMax += margin;
         }
 
-        // 整数刻度：跨度太小（例如 CO₂ 在 1609~1610 之间）时，多个刻度会被
-        // 四舍五入成同一个整数标签。这里先把边界对齐到整数，再保证跨度至少
-        // 等于「刻度数 - 1」，这样每一格的步长 ≥ 1，标签就不会重复。
         if (m_forceIntegerY) {
             yMin = std::floor(yMin);
             yMax = std::ceil(yMax);
@@ -723,8 +754,6 @@ void ChannelPlot::rescale()
                 }
             }
         } else {
-            // 普通两位小数轴同理：量程太窄时 21.39/21.39/21.40 会重复，
-            // 这里按刻度数给一个最小跨度（约 1.5 倍单格精度）。
             const double ticks = qMax(3.0, double(m_axisY->tickCount()));
             const double minSpan = 0.01 * (ticks - 1.0) * 1.5;
             if (yMax - yMin < minSpan) {
@@ -736,59 +765,30 @@ void ChannelPlot::rescale()
 
         m_yMin = yMin;
         m_yMax = yMax;
-        m_axisY->setRange(yMin, yMax);
     }
+
+    if (qAbs(m_axisY->min() - m_yMin) > 1e-9 || qAbs(m_axisY->max() - m_yMax) > 1e-9)
+        m_axisY->setRange(m_yMin, m_yMax);
     applyYLabelFormat();
 
-    // ---- x 轴（两种模式共用）----
-    // 窗口下限：清空后重新攒数据时量程从 kMinWindowSec 起长，前几个点不会把
-    // x 轴压成 1 秒宽（曲线缩成一条细线，像坏了一样）；数据攒够后自然滚动。
-    const double xFirst = points.first().x();
-    const double xLast = points.last().x();
-    const double span = qMax(0.0, xLast - xFirst);
+    if (qAbs(m_axisX->min() - xLo) > 1e-9 || qAbs(m_axisX->max() - xHi) > 1e-9)
+        m_axisX->setRange(xLo, xHi);
 
-    // X 轴最大窗口：win > 0 时只显示最近 win 秒，窗口随最新点向左滑。
-    // 不足 kMinWindowSec 的配置按 kMinWindowSec 算，否则轴会窄到看不见刻度。
-    // 数据还没超过窗口时不裁剪 —— 前几秒仍然从第一帧开始铺，不会无故留白。
-    const double win = m_maxWindowSec > 0.0 ? qMax(m_maxWindowSec, kMinWindowSec) : 0.0;
-
-    double xLo = 0.0;
-    double xHi = 0.0;
-    if (span < kMinWindowSec) {
-        // 初始/刚清空：固定 [第一帧, 第一帧 + kMinWindowSec]，与旧行为一致
-        const double pad = kMinWindowSec * 0.02;
-        xLo = xFirst - pad;
-        xHi = xFirst + kMinWindowSec + pad;
-    } else if (win > 0.0 && span > win) {
-        // 滑窗：右端留 2% 余量，左端 = 右端 - win，总宽度严格不超过 win
-        const double pad = win * 0.02;
-        xHi = xLast + pad;
-        xLo = xHi - win;
-    } else {
-        // 不限窗口 / 数据还没填满窗口：左右各留 2%，与旧行为一致
-        const double pad = span * 0.02;
-        xLo = xFirst - pad;
-        xHi = xLast + pad;
-    }
-    xLo = std::max(m_xFloorSec, xLo);
-    m_axisX->setRange(xLo, xHi);
-
-    // 刻度数跟着窗口长度走 —— 不然窗口只有 1~2 秒时，5 格会给出 1/1/2/2/2
     const int ticks = xTickCount(xHi - xLo);
     if (m_axisX->tickCount() != ticks)
         m_axisX->setTickCount(ticks);
 
-    syncMarkers(); // 量程定下来了，标记线跟着拉满上下边界
+    syncMarkers();
 }
 
-// ---- 悬停读数 ----
+// ---- 专业十字准星悬停读数 ----
 
 void ChannelPlot::hideHover()
 {
     if (!m_hoverVisible)
         return;
     m_hoverVisible = false;
-    update();
+    viewport()->update();
 }
 
 void ChannelPlot::leaveEvent(QEvent *event)
@@ -803,8 +803,7 @@ void ChannelPlot::hideEvent(QHideEvent *event)
     QChartView::hideEvent(event);
 }
 
-// 鼠标在图上移动：算这条线在光标时间处的纵向位置（相邻两点线性插值），
-// 10 px 以内算命中；命中的是离光标最近的那个**真实采样点**。
+// 光标进入绘图区任意位置即自动磁吸到最近真实采样点，呈现专业示波器级十字准星体验
 void ChannelPlot::mouseMoveEvent(QMouseEvent *event)
 {
     QChartView::mouseMoveEvent(event);
@@ -821,28 +820,13 @@ void ChannelPlot::mouseMoveEvent(QMouseEvent *event)
         return;
     }
 
-    const double xValue = m_chart->mapToValue(scenePos).x();
+    const double xValue = m_chart->mapToValue(scenePos, m_series).x();
 
     auto it = std::lower_bound(m_raw.cbegin(), m_raw.cend(), xValue,
                                [](const QPointF &p, double v) { return p.x() < v; });
     int idx = int(it - m_raw.cbegin());
     if (idx >= m_raw.size())
         idx = m_raw.size() - 1;
-
-    double yAt = m_raw.at(idx).y();
-    if (idx > 0 && xValue < m_raw.at(idx).x()) {
-        const QPointF &a = m_raw.at(idx - 1);
-        const QPointF &b = m_raw.at(idx);
-        const double span = b.x() - a.x();
-        if (span > 0.0)
-            yAt = a.y() + (b.y() - a.y()) * ((xValue - a.x()) / span);
-    }
-
-    const QPointF linePos = m_chart->mapToPosition(QPointF(xValue, yAt), m_series);
-    if (qAbs(linePos.y() - scenePos.y()) > 10.0) {
-        hideHover();
-        return;
-    }
 
     int nearest = idx;
     if (idx > 0 && qAbs(m_raw.at(idx - 1).x() - xValue) <= qAbs(m_raw.at(idx).x() - xValue))
@@ -851,30 +835,79 @@ void ChannelPlot::mouseMoveEvent(QMouseEvent *event)
     m_hoverPoint = m_raw.at(nearest);
     m_hoverPixel = cursor.toPoint();
     m_hoverVisible = true;
-    update();
+    viewport()->update();
 }
 
-// 场景画完后再叠一层：采样点高亮 + 读数气泡（样式与合图共用 ChartUtils）
+// 场景画完后叠加：1) 最新采样点发光圆环；2) 悬停垂直/水平十字准星 + 毛玻璃读数卡
 void ChannelPlot::paintEvent(QPaintEvent *event)
 {
     QChartView::paintEvent(event);
 
-    if (!m_hoverVisible || !m_chart || !m_series || !viewport())
+    if (!m_chart || !m_series || !viewport() || m_raw.isEmpty())
         return;
 
     const ChartTheme::Colors c = ChartTheme::current();
+    const QRectF plotRect = m_chart->plotArea();
+    if (plotRect.width() <= 4.0 || plotRect.height() <= 4.0)
+        return;
+
     QPainter p(viewport());
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const QPointF dot = m_chart->mapToPosition(m_hoverPoint, m_series);
-    p.setPen(QPen(c.panel, 2.0));
-    p.setBrush(m_color);
-    p.drawEllipse(dot, 4.5, 4.5);
+    // 1) 最新采样点实时发光节点（未悬停或远离最新点时展示，增强仪器生命感）
+    const QPointF lastScene = m_chart->mapToPosition(m_raw.last(), m_series);
+    if (plotRect.adjusted(-2, -2, 2, 2).contains(lastScene)) {
+        const QPointF lastPt = mapFromScene(lastScene);
+        QColor halo = m_color;
+        halo.setAlpha(ChartTheme::isDark() ? 72 : 52);
+        p.setPen(Qt::NoPen);
+        p.setBrush(halo);
+        p.drawEllipse(lastPt, 6.5, 6.5);
 
-    ChartUtils::paintHoverBubble(p, m_hoverPixel, viewport()->size(),
-                                 m_chart->title(), m_color,
-                                 QStringLiteral("%1    t=%2 s")
-                                     .arg(ChartUtils::formatValue(m_hoverPoint.y()),
-                                          QString::number(m_hoverPoint.x(), 'f', 1)),
+        p.setPen(QPen(c.panel, 1.8));
+        p.setBrush(m_color);
+        p.drawEllipse(lastPt, 3.6, 3.6);
+    }
+
+    if (!m_hoverVisible)
+        return;
+
+    // 2) 专业十字准星 + 发光吸附节点 + 毛玻璃悬浮读数卡
+    const QPointF dotScene = m_chart->mapToPosition(m_hoverPoint, m_series);
+    const QPointF dot = mapFromScene(dotScene);
+    const QPointF areaTopLeft = mapFromScene(plotRect.topLeft());
+    const QPointF areaBottomRight = mapFromScene(plotRect.bottomRight());
+
+    QColor crossColor = m_color;
+    crossColor.setAlpha(ChartTheme::isDark() ? 135 : 115);
+    QPen vPen(crossColor, 1.0, Qt::DashLine);
+    p.setPen(vPen);
+    p.drawLine(QPointF(dot.x(), areaTopLeft.y()), QPointF(dot.x(), areaBottomRight.y()));
+
+    QColor hColor = c.textMuted;
+    hColor.setAlpha(ChartTheme::isDark() ? 70 : 60);
+    p.setPen(QPen(hColor, 1.0, Qt::DotLine));
+    p.drawLine(QPointF(areaTopLeft.x(), dot.y()), QPointF(areaBottomRight.x(), dot.y()));
+
+    // 双环发光定位点
+    QColor ring = m_color;
+    ring.setAlpha(ChartTheme::isDark() ? 88 : 64);
+    p.setPen(Qt::NoPen);
+    p.setBrush(ring);
+    p.drawEllipse(dot, 8.0, 8.0);
+
+    p.setPen(QPen(c.panel, 2.2));
+    p.setBrush(m_color);
+    p.drawEllipse(dot, 4.4, 4.4);
+
+    const QString title = !m_hoverName.isEmpty() ? m_hoverName : m_chart->title();
+    const QString valueStr = m_hoverUnit.isEmpty()
+        ? ChartUtils::formatValue(m_hoverPoint.y())
+        : QStringLiteral("%1 %2").arg(ChartUtils::formatValue(m_hoverPoint.y()), m_hoverUnit);
+
+    ChartUtils::paintHoverBubble(p, dot.toPoint(), viewport()->size(),
+                                 title, m_color,
+                                 QStringLiteral("%1   ·   t=%2 s")
+                                     .arg(valueStr, QString::number(m_hoverPoint.x(), 'f', 1)),
                                  c);
 }
