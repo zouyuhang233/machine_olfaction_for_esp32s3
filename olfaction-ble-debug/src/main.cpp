@@ -5,7 +5,6 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
-#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -82,51 +81,9 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName(QStringLiteral("OlfactionBleDebug"));
     QCoreApplication::setApplicationVersion(QStringLiteral("1.3.0"));
 
-    // 加载随程序附带的 Inter（英数）+ HarmonyOS Sans SC（中文）iOS 级双字体栈
-    QString interFamily;
-    QString cjkFamily;
-    const QStringList fontSearchDirs{
-        QCoreApplication::applicationDirPath() + QStringLiteral("/fonts"),
-        QCoreApplication::applicationDirPath() + QStringLiteral("/../assets/fonts"),
-        QCoreApplication::applicationDirPath() + QStringLiteral("/../dist/OlfactionBleDebug/fonts"),
-    };
-    for (const QString &dirPath : fontSearchDirs) {
-        const QDir fontDir(dirPath);
-        if (!fontDir.exists())
-            continue;
-        const QStringList files = fontDir.entryList({QStringLiteral("*.ttf"), QStringLiteral("*.otf")},
-                                                    QDir::Files, QDir::Name);
-        if (files.isEmpty())
-            continue;
-        for (const QString &file : files) {
-            const int id = QFontDatabase::addApplicationFont(fontDir.filePath(file));
-            if (id < 0)
-                continue;
-            for (const QString &fam : QFontDatabase::applicationFontFamilies(id)) {
-                if (interFamily.isEmpty() && fam.startsWith(QStringLiteral("Inter"), Qt::CaseInsensitive))
-                    interFamily = fam;
-                if (cjkFamily.isEmpty() && fam.contains(QStringLiteral("HarmonyOS"), Qt::CaseInsensitive))
-                    cjkFamily = fam;
-            }
-        }
-        if (!interFamily.isEmpty() || !cjkFamily.isEmpty())
-            break;
-    }
-
-    QStringList uiFamilies;
-    if (!interFamily.isEmpty())
-        uiFamilies << interFamily;
-    if (!cjkFamily.isEmpty())
-        uiFamilies << cjkFamily;
-    uiFamilies << QStringLiteral("HarmonyOS Sans SC") << QStringLiteral("Inter")
-               << QStringLiteral("Microsoft YaHei UI");
-
-    QFont font;
-    font.setFamilies(uiFamilies);
-    font.setPointSizeF(9.8);
+    QFont font(QStringLiteral("Microsoft YaHei UI"));
+    font.setPointSizeF(10.0);
     font.setStyleStrategy(QFont::PreferAntialias);
-    font.setHintingPreference(QFont::PreferNoHinting);
-    font.setFeature(QFont::Tag("tnum"), 1);
     app.setFont(font);
 
     const QStringList args = app.arguments();

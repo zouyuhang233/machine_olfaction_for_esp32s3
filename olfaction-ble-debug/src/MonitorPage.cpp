@@ -45,14 +45,10 @@ PillBadge::PillBadge(const QString &text, QWidget *parent)
     : QWidget(parent)
     , m_text(text)
 {
-    QFont f = font();
-    f.setFamilies({QStringLiteral("Inter"), QStringLiteral("HarmonyOS Sans SC"),
-                   QStringLiteral("Microsoft YaHei UI")});
-    f.setPointSizeF(8.3);
+    QFont f(QStringLiteral("Microsoft YaHei UI"));
+    f.setPointSizeF(8.5);
     f.setWeight(QFont::DemiBold);
     f.setStyleStrategy(QFont::PreferAntialias);
-    f.setHintingPreference(QFont::PreferNoHinting);
-    f.setFeature(QFont::Tag("tnum"), 1);
     setFont(f);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 }
@@ -352,15 +348,12 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
 
     m_value = new QLabel(QStringLiteral("--"), this);
     m_value->setObjectName(QStringLiteral("monitorCardValue"));
-    QFont valueFont;
-    valueFont.setFamilies({QStringLiteral("Inter"), QStringLiteral("HarmonyOS Sans SC"),
-                           QStringLiteral("Segoe UI Variable Display")});
-    valueFont.setPointSizeF(primary ? 23.0 : 19.5);
+    QFont valueFont(QStringLiteral("Bahnschrift"));
+    if (!valueFont.exactMatch())
+        valueFont = QFont(QStringLiteral("Segoe UI Variable Display"));
+    valueFont.setPointSizeF(primary ? 24.0 : 20.0);
     valueFont.setWeight(QFont::DemiBold);
     valueFont.setStyleStrategy(QFont::PreferAntialias);
-    valueFont.setHintingPreference(QFont::PreferNoHinting);
-    valueFont.setLetterSpacing(QFont::PercentageSpacing, 97.5);
-    valueFont.setFeature(QFont::Tag("tnum"), 1);
     m_value->setFont(valueFont);
     m_value->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(color.name()));
     m_value->setTextInteractionFlags(Qt::TextSelectableByMouse);
