@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "ModernCombo.h"
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -584,14 +585,14 @@ void MainWindow::buildUi()
 
     m_rootLayout = new QVBoxLayout(body);
     QVBoxLayout *rootLayout = m_rootLayout;
-    rootLayout->setContentsMargins(30, 24, 30, 28);
+    rootLayout->setContentsMargins(24, 24, 24, 28);
     rootLayout->setSpacing(20);
 
     auto *header = new QFrame(body);
     header->setObjectName(QStringLiteral("headerBar"));
     m_headerLayout = new QHBoxLayout(header);
     QHBoxLayout *headerLayout = m_headerLayout;
-    headerLayout->setContentsMargins(2, 2, 2, 10);
+    headerLayout->setContentsMargins(2, 0, 2, 6);
     headerLayout->setSpacing(14);
 
     auto *logo = new QLabel(header);
@@ -600,15 +601,15 @@ void MainWindow::buildUi()
     m_logoSource = QPixmap(QStringLiteral(":/assets/app_icon.png"));
     if (!m_logoSource.isNull()) {
         QPixmap logoPixmap = m_logoSource;
-        logoPixmap.setDevicePixelRatio(qMax(1.0, logoPixmap.width() / 50.0));
+        logoPixmap.setDevicePixelRatio(qMax(1.0, logoPixmap.width() / 42.0));
         logo->setPixmap(logoPixmap);
     }
-    logo->setFixedSize(50, 50);
+    logo->setFixedSize(42, 42);
     logo->setAlignment(Qt::AlignCenter);
     headerLayout->addWidget(logo);
 
     auto *titles = new QVBoxLayout;
-    titles->setSpacing(2);
+    titles->setSpacing(0);
     auto *title = new QLabel(QStringLiteral("MSF-TM FFE"), header);
     title->setObjectName(QStringLiteral("appTitle"));
     auto *subtitle = new QLabel(QStringLiteral("多传感器融合 · 温度调制 · 端侧食物新鲜度判别"), header);
@@ -642,7 +643,7 @@ void MainWindow::buildUi()
     m_contentRow = new QWidget(body);
     auto *contentLayout = new QHBoxLayout(m_contentRow);
     contentLayout->setContentsMargins(0, 0, 0, 0);
-    contentLayout->setSpacing(px(12));
+    contentLayout->setSpacing(px(8));
 
     auto *connectionCard = new QFrame(m_contentRow);
     m_connectionCard = connectionCard;
@@ -936,7 +937,7 @@ void MainWindow::buildUi()
     m_logView->setObjectName(QStringLiteral("logView"));
     m_logView->setReadOnly(true);
     m_logView->setLineWrapMode(QPlainTextEdit::NoWrap);
-    m_logView->setMaximumBlockCount(4000);
+    m_logView->setMaximumBlockCount(1500);
     m_logView->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_logView->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_logView->setPlaceholderText(QStringLiteral("连接设备后，实时传感器参数与协议事件将自动按语义高亮显示在这里"));
@@ -1010,6 +1011,20 @@ void MainWindow::buildUi()
         if (m_footerNote)
             m_footerNote->setText(QStringLiteral("数据集已更新 · 可在网站 /olfaction/dataset 查看"));
     });
+    connect(m_datasetPage, &DatasetPage::heaterProfileRequested, this, [this](const QString &profile) {
+        const QJsonObject cmd{
+            {QStringLiteral("cmd"), QStringLiteral("heater_set")},
+            {QStringLiteral("profile"), profile},
+        };
+        if (sendDeviceCommand(cmd)) {
+            appendLog(QStringLiteral("已下发加热调制策略切换：%1").arg(profile));
+        }
+    });
+    connect(m_datasetPage, &DatasetPage::stageMarkerAdded, this,
+            [this](const QString &stageName, const QString &phase) {
+                if (m_monitorPage)
+                    m_monitorPage->addPhaseMarker(stageName, phase);
+            });
 
     m_pageStack->setCurrentIndex(0);
     right->addWidget(m_pageStack, 1);
@@ -1098,7 +1113,7 @@ void MainWindow::applyTheme()
     const QString sheet = QStringLiteral(R"(
         QWidget#root { background: %1; color: %2; }
         QLabel { color: %2; background: transparent; }
-        QLabel#appTitle { font-family: 'Segoe UI Variable Display', 'Bahnschrift', 'Microsoft YaHei UI'; font-size: 24px; font-weight: 700; letter-spacing: 0.4px; }
+        QLabel#appTitle { font-family: 'Segoe UI Variable Display', 'Bahnschrift', 'Microsoft YaHei UI'; font-size: 22px; font-weight: 700; letter-spacing: 0.4px; }
         QLabel#appSubtitle { color: %3; font-size: 11px; font-weight: 500; }
         QFrame#headerBar { background: transparent; border: none; border-bottom: 1px solid @HAIRLINE@; }
         QFrame#tabSegment { background: %9; border: 1px solid %6; border-radius: 13px; }
@@ -1170,12 +1185,11 @@ void MainWindow::applyTheme()
         QLineEdit#textInput:hover { border-color: @ACCENTSOFT@; }
         QLineEdit#textInput:focus { border: 1px solid %5; background: %4; }
         QLineEdit#textInput:disabled { color: %3; background: %9; }
-        QComboBox#deviceCombo { background: %7; border: 1px solid %6; border-radius: 10px; padding: 0 12px; color: %2; font-size: 12px; font-weight: 500; }
+        QComboBox#deviceCombo { background: %7; border: 1px solid %6; border-radius: 10px; padding: 0 28px 0 12px; color: %2; font-size: 12px; font-weight: 500; }
         QComboBox#deviceCombo:hover { border-color: @ACCENTSOFT@; }
-        QComboBox#deviceCombo:focus { border: 1px solid %5; }
-        QComboBox#deviceCombo::drop-down { border: none; width: 28px; }
-
-        QComboBox QAbstractItemView { background: %4; color: %2; border: 1px solid %6; border-radius: 10px; selection-background-color: @CHECKEDBG@; selection-color: %2; outline: none; padding: 5px; }
+        QComboBox#deviceCombo:focus { border: 1px solid %5; background: %4; }
+        QComboBox#deviceCombo::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 28px; border: none; }
+        QComboBox#deviceCombo::down-arrow { image: url(:/assets/icons/chevron_down.svg); width: 14px; height: 14px; }
         QProgressBar#scanProgress { border: none; background: %6; border-radius: 2px; }
         QProgressBar#scanProgress::chunk { background: %5; border-radius: 2px; }
         QPlainTextEdit#logView { background: @TERMINALBG@; color: %2; border: 1px solid %6; border-radius: 13px; padding: 14px; selection-background-color: %5; selection-color: @PRIMARYFG@; }
@@ -1320,6 +1334,7 @@ void MainWindow::applyTheme()
         m_wifiPage->applyTheme(m_dark);
     if (m_datasetPage)
         m_datasetPage->applyTheme(m_dark);
+    ModernCombo::applyThemeAll(this, m_dark);
     if (m_keypadOverlay) {
         const QString buttonBg = m_dark ? QStringLiteral("rgba(255, 255, 255, 0.08)")
                                         : QStringLiteral("rgba(255, 255, 255, 0.90)");
@@ -1436,10 +1451,14 @@ void MainWindow::onDeviceDiscovered(const QString &name, const QString &address,
 
 void MainWindow::onScanFinished()
 {
-    m_scanButton->setEnabled(true);
+    const auto st = m_ble ? m_ble->state() : BleClient::State::Idle;
+    const bool bleActive = (st == BleClient::State::Connecting
+                            || st == BleClient::State::Discovering
+                            || st == BleClient::State::Ready);
+    m_scanButton->setEnabled(!bleActive);
     m_scanButton->setText(QStringLiteral("扫描设备"));
     m_scanProgress->hide();
-    m_connectButton->setEnabled(m_deviceCombo->count() > 0);
+    m_connectButton->setEnabled(bleActive || m_deviceCombo->count() > 0);
     m_bleDeviceCountLabel->setText(
         QStringLiteral("共 %1 台").arg(m_deviceCombo->count()));
     appendLog(QStringLiteral("BLE 扫描结束，共发现 %1 个设备").arg(m_deviceCombo->count()));
@@ -1590,7 +1609,7 @@ void MainWindow::updateConnectionUi(const QString &text, bool connected, bool bu
             m_connectButton->setEnabled(true);
         } else {
             m_connectButton->setText(QStringLiteral("连接设备"));
-            m_connectButton->setEnabled(m_deviceCombo->count() > 0 && !scanning);
+            m_connectButton->setEnabled(m_deviceCombo->count() > 0);
         }
         return;
     }
@@ -1691,9 +1710,22 @@ void MainWindow::onLineReceived(const QByteArray &line)
                            object.value(QStringLiteral("fw")).toString())
                       .arg(object.value(QStringLiteral("interval_ms")).toInt()));
         // 上报 dataset 页：设备名与固件版本会写进上传报文，便于溯源
-        if (m_datasetPage)
+        if (m_datasetPage) {
             m_datasetPage->setDeviceIdentity(object.value(QStringLiteral("device")).toString(),
                                              object.value(QStringLiteral("fw")).toString());
+            const QString prof = object.value(QStringLiteral("heater_profile")).toString();
+            if (!prof.isEmpty())
+                m_datasetPage->setHeaterProfileFromDevice(prof);
+        }
+        return;
+    }
+
+    if (type == QStringLiteral("heater")) {
+        const QString prof = object.value(QStringLiteral("profile")).toString();
+        const int periodMs = object.value(QStringLiteral("period_ms")).toInt();
+        appendLog(QStringLiteral("加热调制策略同步：%1 · 周期 %2 ms").arg(prof).arg(periodMs));
+        if (m_datasetPage && !prof.isEmpty())
+            m_datasetPage->setHeaterProfileFromDevice(prof);
         return;
     }
 
@@ -1820,11 +1852,15 @@ void MainWindow::onLineReceived(const QByteArray &line)
     const QString bmeEnvBadge = !present ? QStringLiteral("BME690 · 未找到")
                                : valid ? QStringLiteral("BME690 · 正常")
                                        : QStringLiteral("BME690 · 异常");
+    const QString heaterProfile = object.value(QStringLiteral("heater_profile")).toString().trimmed();
+    const QJsonArray tmArr = object.value(QStringLiteral("tm_steps")).toArray();
+    const bool hasTmSteps = tmArr.size() > 1;
     const QString bmeGasBadge = !present ? QStringLiteral("BME690 · 未找到")
                                : !valid ? QStringLiteral("BME690 · 异常")
                                : !gasValid ? QStringLiteral("BME690 · Rs 无效")
                                : !heatStable ? QStringLiteral("BME690 · 预热中")
-                                             : QStringLiteral("BME690 · 稳定");
+                               : hasTmSteps ? QStringLiteral("%1步温调").arg(tmArr.size())
+                                            : QStringLiteral("BME690 · 稳定");
 
     {
         SensorPoint point;
@@ -1842,6 +1878,19 @@ void MainWindow::onLineReceived(const QByteArray &line)
          * 未稳定时给 NaN，让曲线断开而不是画假尖峰。 */
         point.gas = (valid && gasValid && heatStable) ? numberOrNan(QStringLiteral("gas_kohm")) : qQNaN();
         point.co2 = co2Ok ? co2Value.toDouble() : qQNaN();
+        point.heaterProfile = heaterProfile;
+        if (valid && hasTmSteps) {
+            point.tmSteps.reserve(tmArr.size());
+            for (const QJsonValue &v : tmArr) {
+                const QJsonObject stObj = v.toObject();
+                TmStepPoint st;
+                st.tempC = stObj.value(QStringLiteral("t")).toInt();
+                const QJsonValue rsV = stObj.value(QStringLiteral("rs"));
+                st.ok = stObj.value(QStringLiteral("ok")).toInt(1) != 0;
+                st.rs = (rsV.isDouble() && st.ok) ? rsV.toDouble() : qQNaN();
+                point.tmSteps.append(st);
+            }
+        }
         m_history.append(point);
         if (m_monitorPage) {
             m_monitorPage->updateSensorBadges(
@@ -2069,6 +2118,7 @@ void MainWindow::onSerialLineReceived(const QByteArray &line)
             static const QStringList kForwardedTypes = {
                 QStringLiteral("sensor"), QStringLiteral("hello"), QStringLiteral("wifi"),
                 QStringLiteral("ack"), QStringLiteral("i2c"), QStringLiteral("aux"),
+                QStringLiteral("heater"),
             };
             if (kForwardedTypes.contains(type)) {
                 onLineReceived(json);
@@ -2115,36 +2165,45 @@ void MainWindow::showDemoSnapshot()
     m_bleDeviceCountLabel->setText(QStringLiteral("共 1 台"));
     onConnectionStateChanged(BleClient::State::Ready, QStringLiteral("已连接 · 实时数据"));
     onLineReceived(QByteArrayLiteral(
-        R"({"type":"hello","device":"Olfaction-ESP32","fw":"1.0.0","interval_ms":1000})"));
+        R"({"type":"hello","device":"Olfaction-ESP32","fw":"1.1.0-tm","interval_ms":1000,"heater_profile":"tm_4step_200_260_320_380"})"));
     onLineReceived(QByteArrayLiteral(
-        R"({"type":"sensor","ms":1268000,"temp_c":27.24,"humidity_pct":56.71,"pressure_hpa":1009.06,"gas_kohm":32.58,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":611,"nh3_rs_kohm":22.2,"nh3_adc_mv":518,"nh3_valid":true,"nh3_warmup_ms":0,"present":true,"chip_id":97,"variant_id":2,"sample":1268})"));
+        R"({"type":"sensor","ms":1268000,"temp_c":27.24,"humidity_pct":56.71,"pressure_hpa":1009.06,"gas_kohm":88.42,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":611,"nh3_rs_kohm":22.2,"nh3_adc_mv":518,"nh3_valid":true,"nh3_warmup_ms":0,"present":true,"chip_id":97,"variant_id":2,"sample":1268,"heater_profile":"tm_4step_200_260_320_380","tm_steps":[{"t":200,"d":150,"rs":142.35,"ok":1},{"t":260,"d":150,"rs":108.60,"ok":1},{"t":320,"d":150,"rs":88.42,"ok":1},{"t":380,"d":150,"rs":63.18,"ok":1}]})"));
     onLineReceived(QByteArrayLiteral(
-        R"({"type":"sensor","ms":1269000,"temp_c":27.25,"humidity_pct":56.67,"pressure_hpa":1009.05,"gas_kohm":32.51,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":612,"nh3_rs_kohm":22.1,"nh3_adc_mv":520,"nh3_valid":true,"nh3_warmup_ms":0,"present":true,"chip_id":97,"variant_id":2,"sample":1269})"));
+        R"({"type":"sensor","ms":1269000,"temp_c":27.25,"humidity_pct":56.67,"pressure_hpa":1009.05,"gas_kohm":88.15,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":612,"nh3_rs_kohm":22.1,"nh3_adc_mv":520,"nh3_valid":true,"nh3_warmup_ms":0,"present":true,"chip_id":97,"variant_id":2,"sample":1269,"heater_profile":"tm_4step_200_260_320_380","tm_steps":[{"t":200,"d":150,"rs":141.90,"ok":1},{"t":260,"d":150,"rs":108.22,"ok":1},{"t":320,"d":150,"rs":88.15,"ok":1},{"t":380,"d":150,"rs":62.94,"ok":1}]})"));
     onLineReceived(QByteArrayLiteral(
         R"({"type":"aux","co2_ppm":612,"scd41_present":true,"nh3_rs_kohm":22.1,"nh3_adc_mv":520,"nh3_span_mv":3,"nh3_valid":true,"heater":true,"warmup_ms":0,"r0_kohm":21.4})"));
 }
 
 
-// 演示用：灌入 count 帧 1 Hz 的合成数据，让监测页的曲线有内容
+// 演示用：灌入 count 帧 1 Hz 的合成多步温度调制数据，让监测页的曲线有内容
 void MainWindow::feedDemoStream(int count)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (int i = 0; i < count; ++i) {
         const double t = double(i);
-        const double temp = 26.8 + 0.45 * qSin(t / 140.0) + 0.04 * qSin(t / 7.0);
-        const double humi = 57.0 - 1.1 * qSin(t / 110.0) + 0.08 * qSin(t / 5.0);
-        const double press = 1009.2 + 0.7 * qSin(t / 220.0) + 0.03 * qSin(t / 9.0);
-        const double gas = 32.0 + 6.0 * qSin(t / 90.0) + (i > count * 3 / 4 ? 9.0 : 0.0);
-        const double co2 = 560.0 + 45.0 * qSin(t / 85.0) + (i > count * 2 / 3 ? 160.0 : 0.0);
+        const double temp = 20.1 + 0.25 * qSin(t / 120.0) + 0.02 * qSin(t / 7.0);
+        const double humi = 47.5 - 0.8 * qSin(t / 100.0) + 0.05 * qSin(t / 5.0);
+        const double press = 1027.6 + 0.3 * qSin(t / 180.0);
+        const double expFactor = (i > count / 3 && i < count * 4 / 5)
+                                     ? (1.0 - qExp(-double(i - count / 3) / 28.0))
+                                     : (i >= count * 4 / 5 ? qExp(-double(i - count * 4 / 5) / 22.0) : 0.0);
+        const double rs200 = 1650.0 * (1.0 - 0.56 * expFactor) + 18.0 * qSin(t / 11.0);
+        const double rs260 = 430.0 * (1.0 - 0.44 * expFactor) + 5.0 * qSin(t / 13.0);
+        const double rs320 = 172.0 * (1.0 - 0.34 * expFactor) + 2.2 * qSin(t / 9.0);
+        const double rs380 = 96.0 * (1.0 - 0.21 * expFactor) + 1.1 * qSin(t / 8.0);
+        const double co2 = 1120.0 + 260.0 * expFactor + 18.0 * qSin(t / 25.0);
         const QByteArray line = QStringLiteral(
-            R"({"type":"sensor","ms":%1,"temp_c":%2,"humidity_pct":%3,"pressure_hpa":%4,"gas_kohm":%5,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":%7,"scd41_temp_c":%2,"scd41_humi_pct":%3,"scd41_present":true,"scd41_valid":true,"present":true,"sample":%6})")
+            R"({"type":"sensor","ms":%1,"temp_c":%2,"humidity_pct":%3,"pressure_hpa":%4,"gas_kohm":%5,"valid":true,"gas_valid":true,"heat_stable":true,"co2_ppm":%7,"scd41_temp_c":%2,"scd41_humi_pct":%3,"scd41_present":true,"scd41_valid":true,"present":true,"sample":%6,"heater_profile":"tm_4step_200_260_320_380","tm_steps":[{"t":200,"d":150,"rs":%8,"ok":1},{"t":260,"d":150,"rs":%9,"ok":1},{"t":320,"d":150,"rs":%5,"ok":1},{"t":380,"d":150,"rs":%10,"ok":1}]})")
             .arg(now - (count - i) * 1000)
             .arg(temp, 0, 'f', 2)
             .arg(humi, 0, 'f', 2)
             .arg(press, 0, 'f', 2)
-            .arg(gas, 0, 'f', 2)
+            .arg(rs320, 0, 'f', 2)
             .arg(i + 1)
             .arg(qRound(co2))
+            .arg(rs200, 0, 'f', 2)
+            .arg(rs260, 0, 'f', 2)
+            .arg(rs380, 0, 'f', 2)
             .toUtf8();
         onLineReceived(line);
     }
@@ -2323,7 +2382,7 @@ void MainWindow::applyPendingScale()
 void MainWindow::applyScaleMetrics()
 {
     if (m_rootLayout) {
-        m_rootLayout->setContentsMargins(px(30), px(24), px(30), px(28));
+        m_rootLayout->setContentsMargins(px(24), px(24), px(24), px(28));
         m_rootLayout->setSpacing(px(20));
     }
     if (m_logTicker) {
@@ -2333,7 +2392,7 @@ void MainWindow::applyScaleMetrics()
         updateLogTickerGeometry();
     }
     if (m_headerLayout) {
-        m_headerLayout->setContentsMargins(px(2), px(2), px(2), px(10));
+        m_headerLayout->setContentsMargins(px(2), px(0), px(2), px(6));
         m_headerLayout->setSpacing(px(14));
     }
     if (m_connectionLayout) {
@@ -2346,14 +2405,14 @@ void MainWindow::applyScaleMetrics()
     }
 
     if (m_logo && !m_logoSource.isNull()) {
-        const int side = px(50);
+        const int side = px(42);
         QPixmap pixmap = m_logoSource;
         pixmap.setDevicePixelRatio(qMax(1.0, pixmap.width() / double(side)));
         m_logo->setPixmap(pixmap);
         m_logo->setFixedSize(side, side);
     }
     if (m_logo)
-        m_logo->setFixedSize(px(50), px(50));
+        m_logo->setFixedSize(px(42), px(42));
 
     if (m_tabSegment)
         m_tabSegment->setFixedHeight(px(38));
@@ -2366,12 +2425,18 @@ void MainWindow::applyScaleMetrics()
 
     if (m_rail)
         m_rail->setFixedWidth(px(56));
+    // 圆形按钮的圆角按实际边长算：QSS 里写死的 19px 经 scaleStyleSheet 取整后，
+    // 可能比按钮一半还大一点，Qt 遇到这种情况会直接画成方块（缩放大窗口时可见）
+    const QString roundStyle = QStringLiteral("QPushButton#railButton { border-radius: %1px; }")
+                                   .arg(qMax(1, px(38) / 2 - 1));
     if (m_themeButton) {
         m_themeButton->setFixedSize(px(38), px(38));
         m_themeButton->setIconSize(QSize(px(19), px(19)));
+        m_themeButton->setStyleSheet(roundStyle);
     }
     if (m_sidebarToggle) {
         m_sidebarToggle->setFixedSize(px(38), px(38));
+        m_sidebarToggle->setStyleSheet(roundStyle);
     }
     for (QPushButton *button : m_tabButtons) {
         if (button)
@@ -2646,7 +2711,7 @@ void MainWindow::updateLogTickerGeometry()
     if (!m_logTicker || !m_body)
         return;
 
-    const int marginX = px(30);
+    const int marginX = px(24);
     const int band = px(28);          // 与 rootLayout 的下边距一致
     // 高度按字体实际行高来，别写死：写死 px(20) 再扣掉上下内边距，
     // 中文字形下半截（如"备"）会被裁掉

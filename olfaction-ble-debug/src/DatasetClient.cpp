@@ -1,9 +1,12 @@
 #include "DatasetClient.h"
 
+#include <QBuffer>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -207,6 +210,108 @@ void DatasetClient::onUploadReply(QNetworkReply *reply)
     emit uploadFinished(data.ok, data.object, data.error);
 }
 
+void DatasetClient::uploadSamplePhoto(int sampleId, const QString &filePath, const QString &caption)
+{
+    if (sampleId <= 0 || filePath.isEmpty()) {
+        emit photoUploaded(false, sampleId, filePath, QStringLiteral("照片参数无效"));
+        return;
+    }
+    if (!hasToken()) {
+        emit photoUploaded(false, sampleId, filePath, QStringLiteral("未填写上传密钥"));
+        return;
+    }
+
+    QFileInfo info(filePath);
+    if (!info.exists() || !info.isFile()) {
+        emit photoUploaded(false, sampleId, filePath, QStringLiteral("找不到图片文件"));
+        return;
+    }
+
+    QString mime;
+    QByteArray imageBytes;
+    const QString ext = info.suffix().toLower();
+    if (ext == QStringLiteral("gif")) {
+        QFile f(filePath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            emit photoUploaded(false, sampleId, filePath, QStringLiteral("无法读取图片"));
+            return;
+        }
+        imageBytes = f.readAll();
+        mime = QStringLiteral("image/gif");
+    } else {
+        QImage img(filePath);
+        if (img.isNull()) {
+            emit photoUploaded(false, sampleId, filePath, QStringLiteral("不支持的图片格式"));
+            return;
+        }
+        constexpr int kMaxDim = 1800;
+        if (img.width() > kMaxDim || img.height() > kMaxDim) {
+            img = img.scaled(kMaxDim, kMaxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        QBuffer buf(&imageBytes);
+        buf.open(QIODevice::WriteOnly);
+        if (ext == QStringLiteral("png") && info.size() <= 1024 * 1024) {
+            img.save(&buf, "PNG");
+            mime = QStringLiteral("image/png");
+        } else {
+            img.save(&buf, "JPEG", 86);
+            mime = QStringLiteral("image/jpeg");
+        }
+    }
+
+    QJsonObject body;
+    body.insert(QStringLiteral("data_base64"), QString::fromLatin1(imageBytes.toBase64()));
+    body.insert(QStringLiteral("mime"), mime);
+    body.insert(QStringLiteral("filename"), info.fileName());
+    if (!caption.isEmpty())
+        body.insert(QStringLiteral("caption"), caption);
+
+    const QString path = QStringLiteral("/samples/%1/photos").arg(sampleId);
+    QNetworkReply *reply = send(QStringLiteral("POST"), path, &body);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, sampleId, filePath]() {
+        const ReplyData data = parseReply(reply);
+        reply->deleteLater();
+        emit photoUploaded(data.ok, sampleId, filePath, data.error);
+    });
+}
+
+void DatasetClient::uploadSampleCsv(int sampleId, const QString &filePath, int rows)
+{
+    if (sampleId <= 0 || filePath.isEmpty()) {
+        emit csvUploaded(false, sampleId, filePath, QStringLiteral("CSV 参数无效"));
+        return;
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        emit csvUploaded(false, sampleId, filePath, QStringLiteral("无法读取 CSV 文件"));
+        return;
+    }
+    const QByteArray raw = file.readAll();
+    file.close();
+    if (raw.isEmpty()) {
+        emit csvUploaded(false, sampleId, filePath, QStringLiteral("CSV 文件为空"));
+        return;
+    }
+    if (raw.size() > 16 * 1024 * 1024) {
+        emit csvUploaded(false, sampleId, filePath, QStringLiteral("CSV 文件超过 16MB 上限"));
+        return;
+    }
+
+    QJsonObject body;
+    body.insert(QStringLiteral("filename"), QFileInfo(filePath).fileName());
+    body.insert(QStringLiteral("data_base64"), QString::fromLatin1(raw.toBase64()));
+    if (rows >= 0)
+        body.insert(QStringLiteral("rows"), rows);
+
+    const QString path = QStringLiteral("/samples/%1/csv").arg(sampleId);
+    QNetworkReply *reply = send(QStringLiteral("POST"), path, &body);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, sampleId, filePath]() {
+        const ReplyData data = parseReply(reply);
+        reply->deleteLater();
+        emit csvUploaded(data.ok, sampleId, filePath, data.error);
+    });
+}
+
 // ---------------------------------------------------------------- 离线缓存
 
 QString DatasetClient::queueDir() const
@@ -311,14 +416,29 @@ void DatasetClient::sendNextQueued()
         return;
     }
 
-    const QJsonObject payload = doc.object();
+    QJsonObject payload = doc.object();
+    const QJsonArray pendingPhotos = payload.take(QStringLiteral("_pending_photos")).toArray();
+    const QString pendingCsv = payload.take(QStringLiteral("_pending_csv")).toString();
+    const int pendingFrameCount = payload.value(QStringLiteral("frames")).toArray().size();
     QNetworkReply *reply = send(QStringLiteral("POST"), QStringLiteral("/samples/upload"), &payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, path]() {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, path, pendingPhotos, pendingCsv, pendingFrameCount]() {
         const ReplyData data = parseReply(reply);
         reply->deleteLater();
         if (data.ok) {
             QFile::remove(path);
             ++m_flushSent;
+            const int sampleId = data.object.value(QStringLiteral("sample_id")).toInt();
+            if (sampleId > 0 && !pendingCsv.isEmpty() && QFileInfo::exists(pendingCsv)) {
+                uploadSampleCsv(sampleId, pendingCsv, pendingFrameCount);
+            }
+            if (sampleId > 0 && !pendingPhotos.isEmpty()) {
+                for (const QJsonValue &v : pendingPhotos) {
+                    const QString p = v.toString();
+                    if (!p.isEmpty())
+                        uploadSamplePhoto(sampleId, p);
+                }
+            }
         } else {
             ++m_flushFailed;
             m_flushLastError = data.error;

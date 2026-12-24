@@ -31,6 +31,8 @@ BleClient::BleClient(QObject *parent)
             this, &BleClient::onScanError);
     m_scanFallback.setSingleShot(true);
     connect(&m_scanFallback, &QTimer::timeout, this, &BleClient::onScanTimeout);
+    m_connectTimeout.setSingleShot(true);
+    connect(&m_connectTimeout, &QTimer::timeout, this, &BleClient::onConnectTimeout);
 }
 
 BleClient::~BleClient()
@@ -53,6 +55,7 @@ void BleClient::setState(State state, const QString &text)
 
 void BleClient::startScan()
 {
+    stopScan();
     teardownConnection();
     m_devices.clear();
     emit devicesCleared();
@@ -63,7 +66,8 @@ void BleClient::startScan()
 
 void BleClient::stopScan()
 {
-    if (m_discovery->isActive()) m_discovery->stop();
+    if (m_discovery && m_discovery->isActive())
+        m_discovery->stop();
     m_scanFallback.stop();
 }
 
@@ -74,6 +78,8 @@ void BleClient::connectToDevice(int index)
         return;
     }
 
+    // Windows WinRT BLE 在扫描进行中直接发起 GATT 连接极易卡顿或掉线：必须先停止扫描
+    stopScan();
     teardownConnection();
     m_manualDisconnect = false;
     const QBluetoothDeviceInfo device = m_devices.at(index);
@@ -81,12 +87,19 @@ void BleClient::connectToDevice(int index)
              QStringLiteral("正在连接 %1…").arg(device.name().isEmpty() ? device.address().toString() : device.name()));
 
     m_controller = QLowEnergyController::createCentral(device, this);
+    if (!m_controller) {
+        setState(State::Error, QStringLiteral("无法创建 BLE 控制器，请检查系统蓝牙状态"));
+        return;
+    }
     connect(m_controller, &QLowEnergyController::stateChanged,
             this, &BleClient::onControllerStateChanged);
     connect(m_controller, &QLowEnergyController::errorOccurred,
             this, &BleClient::onControllerError);
     connect(m_controller, &QLowEnergyController::serviceDiscovered,
             this, &BleClient::onServiceDiscovered);
+    connect(m_controller, &QLowEnergyController::discoveryFinished,
+            this, &BleClient::onServiceDiscoveryFinished);
+    m_connectTimeout.start(15000);
     m_controller->connectToDevice();
 }
 
@@ -182,11 +195,19 @@ void BleClient::onControllerStateChanged(QLowEnergyController::ControllerState s
 
     switch (state) {
     case QLowEnergyController::ConnectedState:
+        m_connectTimeout.start(15000);
         setState(State::Discovering, QStringLiteral("已连接，正在发现 GATT 服务…"));
         m_controller->discoverServices();
         break;
     case QLowEnergyController::UnconnectedState:
-        if (!m_manualDisconnect) {
+        m_connectTimeout.stop();
+        m_dataChar = QLowEnergyCharacteristic();
+        if (m_service) {
+            disconnect(m_service, nullptr, this, nullptr);
+            m_service->deleteLater();
+            m_service = nullptr;
+        }
+        if (!m_manualDisconnect && m_state != State::Error) {
             setState(State::Idle, QStringLiteral("BLE 连接已断开"));
         }
         break;
@@ -197,9 +218,11 @@ void BleClient::onControllerStateChanged(QLowEnergyController::ControllerState s
 
 void BleClient::onControllerError(QLowEnergyController::Error error)
 {
+    m_connectTimeout.stop();
     const QString detail = QStringLiteral("BLE 连接错误：%1（%2）")
                                .arg(m_controller ? m_controller->errorString() : QString())
                                .arg(static_cast<int>(error));
+    teardownConnection();
     setState(State::Error, detail);
 }
 
@@ -209,6 +232,7 @@ void BleClient::onServiceDiscovered(const QBluetoothUuid &uuid)
 
     m_service = m_controller->createServiceObject(uuid, this);
     if (!m_service) {
+        m_connectTimeout.stop();
         setState(State::Error, QStringLiteral("无法创建 BLE 服务对象"));
         return;
     }
@@ -221,7 +245,25 @@ void BleClient::onServiceDiscovered(const QBluetoothUuid &uuid)
             this, &BleClient::onDescriptorWritten);
     connect(m_service, &QLowEnergyService::errorOccurred,
             this, &BleClient::onServiceError);
+    m_connectTimeout.start(12000);
     m_service->discoverDetails();
+}
+
+void BleClient::onServiceDiscoveryFinished()
+{
+    if (!m_controller || m_service)
+        return;
+    m_connectTimeout.stop();
+    teardownConnection();
+    setState(State::Error, QStringLiteral("未发现 FFE0 服务，请确认选中的是 Olfaction-ESP32"));
+}
+
+void BleClient::onConnectTimeout()
+{
+    if (m_state != State::Connecting && m_state != State::Discovering)
+        return;
+    teardownConnection();
+    setState(State::Error, QStringLiteral("BLE 连接超时，请重试或检查设备是否被占用"));
 }
 
 void BleClient::onServiceStateChanged(QLowEnergyService::ServiceState state)
@@ -261,6 +303,7 @@ void BleClient::onServiceStateChanged(QLowEnergyService::ServiceState state)
 
 void BleClient::onServiceError(QLowEnergyService::ServiceError error)
 {
+    m_connectTimeout.stop();
     setState(State::Error,
              QStringLiteral("BLE 服务错误：%1").arg(static_cast<int>(error)));
 }
@@ -277,6 +320,7 @@ void BleClient::onDescriptorWritten(const QLowEnergyDescriptor &descriptor,
 {
     Q_UNUSED(descriptor)
     if (value == QByteArray::fromHex("0100")) {
+        m_connectTimeout.stop();
         setState(State::Ready, QStringLiteral("已连接，正在接收参数"));
         emit logMessage(QStringLiteral("BLE 通知已启用，开始接收 ESP32 数据"));
     }
@@ -300,7 +344,9 @@ void BleClient::processIncoming(const QByteArray &value)
 
 void BleClient::teardownConnection()
 {
+    m_connectTimeout.stop();
     m_rxBuffer.clear();
+    m_dataChar = QLowEnergyCharacteristic();
     if (m_service) {
         disconnect(m_service, nullptr, this, nullptr);
         m_service->deleteLater();

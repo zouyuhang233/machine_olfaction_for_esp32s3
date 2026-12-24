@@ -32,6 +32,8 @@ qt_add_executable(OlfactionBleDebug MANUAL_FINALIZATION
     src/DatasetClient.cpp
     src/DatasetPage.h
     src/DatasetPage.cpp
+    src/ModernCombo.h
+    src/ModernCombo.cpp
     src/charts/ChartTheme.h
     src/charts/ChartTheme.cpp
     src/charts/ChartStyle.h

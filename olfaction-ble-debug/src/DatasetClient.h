@@ -38,6 +38,10 @@ public:
     void createBatch(const QJsonObject &batch);
     // POST /samples/upload —— 上传一条样本（帧数组）
     void uploadSample(const QJsonObject &payload);
+    // POST /samples/:id/photos —— 上传单张测试实拍照片（大图自动缩放压缩）
+    void uploadSamplePhoto(int sampleId, const QString &filePath, const QString &caption = QString());
+    // POST /samples/:id/csv —— 上传原始 CSV 录制文件
+    void uploadSampleCsv(int sampleId, const QString &filePath, int rows = -1);
 
     // ---- 离线缓存 ----
     QString queueDir() const;
@@ -52,6 +56,8 @@ signals:
     void batchCreated(bool ok, const QJsonObject &item, const QString &error);
     // 用户主动上传的结果（补传过程不打扰界面）
     void uploadFinished(bool ok, const QJsonObject &result, const QString &error);
+    void photoUploaded(bool ok, int sampleId, const QString &filePath, const QString &error);
+    void csvUploaded(bool ok, int sampleId, const QString &filePath, const QString &error);
     void queueFlushFinished(int sent, int failed, const QString &lastError);
     void queueChanged(int pending);
 

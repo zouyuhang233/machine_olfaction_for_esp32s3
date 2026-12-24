@@ -52,12 +52,14 @@ private slots:
     void onControllerStateChanged(QLowEnergyController::ControllerState state);
     void onControllerError(QLowEnergyController::Error error);
     void onServiceDiscovered(const QBluetoothUuid &uuid);
+    void onServiceDiscoveryFinished();
     void onServiceStateChanged(QLowEnergyService::ServiceState state);
     void onServiceError(QLowEnergyService::ServiceError error);
     void onCharacteristicChanged(const QLowEnergyCharacteristic &characteristic,
                                  const QByteArray &value);
     void onDescriptorWritten(const QLowEnergyDescriptor &descriptor,
                              const QByteArray &value);
+    void onConnectTimeout();
 
 private:
     void setState(State state, const QString &text);
@@ -71,6 +73,7 @@ private:
     QList<QBluetoothDeviceInfo> m_devices;
     QByteArray m_rxBuffer;
     QTimer m_scanFallback;
+    QTimer m_connectTimeout;
     State m_state = State::Idle;
     QString m_stateText = QStringLiteral("等待连接");
     bool m_manualDisconnect = false;

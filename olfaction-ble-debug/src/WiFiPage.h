@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QWidget>
 
+class QToolButton;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -17,6 +18,7 @@ class WiFiPage : public QWidget
 
 public:
     explicit WiFiPage(QWidget *parent = nullptr);
+    ~WiFiPage() override;
 
     // 设备链路是否已连接（决定表单是否可用）
     void setLinkConnected(bool connected);
@@ -27,9 +29,16 @@ public:
     void setPending();
     void applyTheme(bool dark);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+public:
+
 public slots:
     // 用本机当前 WiFi 名填 SSID
     void fillLocalSsid();
+    // 密码框右侧小眼睛：在「隐藏为圆点」和「明文显示」之间切换
+    void togglePasswordVisibility();
 
 signals:
     void applyRequested(const QString &ssid, const QString &pass);
@@ -37,6 +46,7 @@ signals:
 
 private:
     void updateActionState();
+    void positionEyeButton();
     void setStateText(const QString &text, const QString &color);
     void handleScanFinished(int exitCode, QProcess::ExitStatus status);
 
@@ -45,6 +55,7 @@ private:
     QLabel *m_linkHint = nullptr;
     QComboBox *m_ssidCombo = nullptr;
     QLineEdit *m_passEdit = nullptr;
+    QToolButton *m_passEye = nullptr;   // 密码可见性切换（小眼睛，叠在输入框里）
     QPushButton *m_applyButton = nullptr;
     QPushButton *m_refreshButton = nullptr;
     QPushButton *m_localButton = nullptr;

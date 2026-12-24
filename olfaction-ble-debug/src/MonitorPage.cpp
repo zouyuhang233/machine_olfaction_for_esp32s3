@@ -26,6 +26,40 @@ QString formatClock(double seconds)
         .arg(total % 60, 2, 10, QLatin1Char('0'));
 }
 
+QColor phaseMarkerColor(const QString &phase, bool dark)
+{
+    if (phase == QStringLiteral("baseline"))
+        return dark ? QColor(0x38, 0xBD, 0xF8) : QColor(0x02, 0x84, 0xC7); // 清透蓝
+    if (phase == QStringLiteral("exposure"))
+        return dark ? QColor(0x34, 0xD3, 0x99) : QColor(0x05, 0x96, 0x69); // 翠绿
+    if (phase == QStringLiteral("recovery"))
+        return dark ? QColor(0xFB, 0xBF, 0x24) : QColor(0xD9, 0x77, 0x06); // 琥珀橙
+    return dark ? QColor(0xA1, 0xA1, 0xAA) : QColor(0x71, 0x71, 0x7A);     // 结束/其它 中性灰
+}
+
+QColor tmStepColor(int stepIdx)
+{
+    static const QColor kColors[] = {
+        QColor(0x3B, 0x82, 0xF6), // 200°C 蓝
+        QColor(0x06, 0xB6, 0xD4), // 260°C 青
+        QColor(0x10, 0xB9, 0x81), // 320°C 绿
+        QColor(0xF5, 0x9E, 0x0B), // 380°C 橙
+        QColor(0xF9, 0x73, 0x16),
+        QColor(0xEF, 0x44, 0x44),
+    };
+    return kColors[qMax(0, stepIdx) % 6];
+}
+
+int defaultTmStepFor(const QVector<int> &temps)
+{
+    // 默认优先选中 320°C 或 300°C 主参考温阶，贴近传统单点阻值量级
+    for (int i = 0; i < temps.size(); ++i) {
+        if (temps.at(i) == 320 || temps.at(i) == 300)
+            return i;
+    }
+    return temps.isEmpty() ? 0 : temps.size() / 2;
+}
+
 double channelValue(const SensorPoint &p, int channel)
 {
     switch (channel) {
@@ -189,6 +223,17 @@ void SlidingTabBar::setActiveDot(int index, bool active)
     refreshButtonStyles();
 }
 
+void SlidingTabBar::setCompact(bool compact)
+{
+    setFixedHeight(compact ? 26 : 34);
+    if (auto *lay = layout())
+        lay->setContentsMargins(compact ? 2 : 3, compact ? 2 : 3, compact ? 2 : 3, compact ? 2 : 3);
+    for (QPushButton *btn : m_buttons)
+        btn->setFixedHeight(compact ? 22 : 28);
+    refreshButtonStyles();
+    QTimer::singleShot(0, this, [this]() { updateIndicator(false); });
+}
+
 void SlidingTabBar::applyTheme(bool dark)
 {
     m_dark = dark;
@@ -247,16 +292,20 @@ void SlidingTabBar::refreshButtonStyles()
     const QString hoverFg = m_dark ? QStringLiteral("#E4E4E7") : QStringLiteral("#18181B");
     const QString dotColor = m_dark ? QStringLiteral("#34D399") : QStringLiteral("#059669");
 
+    const bool compact = (maximumHeight() <= 28);
+    const QString padCss = compact ? QStringLiteral("0 7px") : QStringLiteral("0 11px");
+    const QString fontCss = compact ? QStringLiteral("10.5px") : QStringLiteral("11px");
+
     for (int i = 0; i < m_buttons.size(); ++i) {
         const bool selected = (i == m_currentIndex);
         const bool lit = m_activeDots.at(i);
         const QString fg = lit ? dotColor : (selected ? activeFg : idleFg);
         const QString weight = (selected || lit) ? QStringLiteral("700") : QStringLiteral("600");
         m_buttons.at(i)->setStyleSheet(
-            QStringLiteral("QPushButton { background: transparent; border: none; border-radius: 7px;"
-                           " padding: 0 11px; font-size: 11px; font-weight: %1; color: %2; }"
+            QStringLiteral("QPushButton { background: transparent; border: none; border-radius: 6px;"
+                           " padding: %4; font-size: %5; font-weight: %1; color: %2; }"
                            "QPushButton:hover { color: %3; }")
-                .arg(weight, fg, lit ? dotColor : hoverFg));
+                .arg(weight, fg, lit ? dotColor : hoverFg, padCss, fontCss));
     }
 }
 
@@ -319,10 +368,10 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
     head->setContentsMargins(0, 0, 0, 0);
     head->setSpacing(8);
 
-    auto *dot = new QLabel(this);
-    dot->setFixedSize(8, 8);
-    dot->setStyleSheet(QStringLiteral("background:%1;border-radius:4px;").arg(color.name()));
-    head->addWidget(dot, 0, Qt::AlignVCenter);
+    m_dot = new QLabel(this);
+    m_dot->setFixedSize(8, 8);
+    m_dot->setStyleSheet(QStringLiteral("background:%1;border-radius:4px;").arg(color.name()));
+    head->addWidget(m_dot, 0, Qt::AlignVCenter);
 
     auto *titleLabel = new QLabel(title, this);
     titleLabel->setObjectName(QStringLiteral("monitorCardTitle"));
@@ -334,6 +383,12 @@ ChannelCard::ChannelCard(const QString &title, const QString &unit, const QStrin
     head->addWidget(m_badge, 0, Qt::AlignVCenter);
 
     head->addStretch();
+
+    // 标题栏右侧微型温度切换槽（仅多步温调时显示，与 CO2 卡片保持像素级等高对齐）
+    m_tmTabsHost = new QHBoxLayout;
+    m_tmTabsHost->setContentsMargins(0, 0, 0, 0);
+    m_tmTabsHost->setSpacing(0);
+    head->addLayout(m_tmTabsHost);
 
     m_unitBadge = new PillBadge(unit, this);
     m_unitBadge->setFontPointSize(8.0, QFont::DemiBold);
@@ -503,6 +558,64 @@ void ChannelCard::setStatusBadge(const QString &text, bool ok, bool warn)
         refreshBadgeStyle();
 }
 
+void ChannelCard::setUnitText(const QString &unit)
+{
+    if (m_unitBadge)
+        m_unitBadge->setText(unit);
+}
+
+void ChannelCard::setAccentColor(const QColor &color)
+{
+    if (!color.isValid() || m_color == color)
+        return;
+    m_color = color;
+    if (m_dot)
+        m_dot->setStyleSheet(QStringLiteral("background:%1;border-radius:4px;").arg(color.name()));
+    if (m_value)
+        m_value->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(color.name()));
+    if (m_plot)
+        m_plot->setPrimaryColor(color);
+    update();
+}
+
+void ChannelCard::setTmStepsConfig(const QVector<int> &temps, int defaultIndex)
+{
+    if (m_tmTemps == temps)
+        return;
+    m_tmTemps = temps;
+
+    if (m_tmTabs) {
+        m_tmTabsHost->removeWidget(m_tmTabs);
+        m_tmTabs->deleteLater();
+        m_tmTabs = nullptr;
+    }
+
+    if (temps.size() <= 1) {
+        m_tmStepIndex = 0;
+        return;
+    }
+
+    QStringList labels;
+    for (int t : temps)
+        labels << QStringLiteral("%1°").arg(t);
+
+    m_tmTabs = new SlidingTabBar(labels, this);
+    m_tmTabs->setCompact(true);
+    m_tmTabs->applyTheme(m_dark);
+    m_tmStepIndex = qBound(0, defaultIndex, temps.size() - 1);
+    m_tmTabs->setCurrentIndex(m_tmStepIndex, false);
+    for (int i = 0; i < temps.size(); ++i) {
+        m_tmTabs->setButtonToolTip(i, QStringLiteral("切换到 %1°C 温阶气体电阻曲线 (kΩ)").arg(temps.at(i)));
+    }
+    connect(m_tmTabs, &SlidingTabBar::tabClicked, this, [this](int idx) {
+        if (m_tmStepIndex == idx)
+            return;
+        m_tmStepIndex = idx;
+        emit tmStepChanged(idx);
+    });
+    m_tmTabsHost->addWidget(m_tmTabs, 0, Qt::AlignVCenter);
+}
+
 void ChannelCard::setWindowSeconds(double seconds)
 {
     if (m_plot)
@@ -516,6 +629,8 @@ void ChannelCard::applyTheme(bool dark)
     refreshBadgeStyle();
     refreshUnitStyle();
     refreshDeltaStyle(0);
+    if (m_tmTabs)
+        m_tmTabs->applyTheme(dark);
     update();
     if (!m_plot)
         return;
@@ -659,6 +774,11 @@ MonitorPage::MonitorPage(SensorHistory *history, QWidget *parent)
     for (ChannelCard *card : m_cards)
         card->setWindowSeconds(m_windowSeconds);
 
+    connect(gasCard, &ChannelCard::tmStepChanged, this, [this](int) {
+        rebuildGasCard();
+        refreshReadouts();
+    });
+
     refreshSummaryStyle();
 }
 
@@ -721,12 +841,141 @@ void MonitorPage::clearHistory()
 {
     if (m_history)
         m_history->clear();
+    m_phaseMarkers.clear();
     m_dirty = false;
     for (ChannelCard *card : m_cards) {
         card->clearData();
         card->setReadout(qQNaN(), qQNaN(), qQNaN(), qQNaN(), qQNaN());
     }
     m_summary->setText(QStringLiteral("已清空 · 等待新数据…"));
+}
+
+void MonitorPage::addPhaseMarker(const QString &label, const QString &phase)
+{
+    const double x = (m_history && m_history->count() > 0) ? m_history->lastSeconds() : 0.0;
+    if (!m_phaseMarkers.isEmpty() && m_phaseMarkers.last().x > x + 60.0)
+        m_phaseMarkers.clear();
+    constexpr int kMaxPhaseMarkers = 60;
+    if (m_phaseMarkers.size() >= kMaxPhaseMarkers)
+        m_phaseMarkers.remove(0, m_phaseMarkers.size() - kMaxPhaseMarkers + 1);
+
+    m_phaseMarkers.append(PhaseMarker{x, label, phase});
+    const QColor color = phaseMarkerColor(phase, m_dark);
+    for (ChannelCard *card : m_cards) {
+        if (card->plot())
+            card->plot()->addMarker(x, label, color);
+    }
+}
+
+void MonitorPage::syncPhaseMarkers()
+{
+    if (m_cards.isEmpty())
+        return;
+    if (m_history && m_history->count() > 0 && !m_phaseMarkers.isEmpty()
+        && m_phaseMarkers.last().x > m_history->lastSeconds() + 60.0) {
+        m_phaseMarkers.clear();
+    }
+    for (ChannelCard *card : m_cards) {
+        ChannelPlot *plot = card->plot();
+        if (!plot)
+            continue;
+        plot->clearMarkers();
+        for (const PhaseMarker &m : m_phaseMarkers)
+            plot->addMarker(m.x, m.label, phaseMarkerColor(m.phase, m_dark));
+    }
+}
+
+void MonitorPage::syncGasTmConfig()
+{
+    if (!m_history || m_history->count() == 0 || m_cards.isEmpty())
+        return;
+    const SensorPoint &latest = m_history->at(m_history->count() - 1);
+    QVector<int> temps;
+    if (latest.tmSteps.size() > 1) {
+        temps.reserve(latest.tmSteps.size());
+        for (const TmStepPoint &st : latest.tmSteps)
+            temps.append(st.tempC);
+    }
+    if (temps != m_tmTemps) {
+        m_tmTemps = temps;
+        m_cards.at(0)->setTmStepsConfig(m_tmTemps, defaultTmStepFor(m_tmTemps));
+        rebuildGasCard();
+    }
+}
+
+void MonitorPage::rebuildGasCard()
+{
+    if (m_cards.isEmpty())
+        return;
+    ChannelCard *gasCard = m_cards.at(0);
+    ChannelPlot *plot = gasCard->plot();
+    if (!plot)
+        return;
+
+    plot->clearOverlays();
+    gasCard->setUnitText(QStringLiteral("kΩ"));
+
+    if (!m_history || m_history->count() == 0) {
+        gasCard->clearData();
+        return;
+    }
+
+    const int n = m_history->count();
+    const double lastSec = m_history->lastSeconds();
+    const double minSec = m_windowSeconds > 0.0 ? (lastSec - m_windowSeconds) : -1e18;
+
+    if (m_tmTemps.size() > 1) {
+        const int stepIdx = qBound(0, gasCard->tmStepIndex(), m_tmTemps.size() - 1);
+        gasCard->setAccentColor(tmStepColor(stepIdx));
+        plot->setHoverMeta(QStringLiteral("气体电阻 %1°C").arg(m_tmTemps.at(stepIdx)), QStringLiteral("kΩ"));
+
+        QVector<QPointF> pts;
+        pts.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            const double x = m_history->secondsAt(i);
+            if (x < minSec)
+                continue;
+            const SensorPoint &pt = m_history->at(i);
+            if (stepIdx < pt.tmSteps.size() && pt.tmSteps.at(stepIdx).ok && std::isfinite(pt.tmSteps.at(stepIdx).rs))
+                pts.append(QPointF(x, pt.tmSteps.at(stepIdx).rs));
+        }
+        gasCard->setPoints(pts);
+    } else {
+        gasCard->setAccentColor(QColor(0x10, 0xB9, 0x81));
+        plot->setHoverMeta(QStringLiteral("气体电阻 Rs"), QStringLiteral("kΩ"));
+
+        QVector<QPointF> pts;
+        pts.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            const double x = m_history->secondsAt(i);
+            if (x < minSec)
+                continue;
+            const double y = m_history->at(i).gas;
+            if (std::isfinite(y))
+                pts.append(QPointF(x, y));
+        }
+        gasCard->setPoints(pts);
+    }
+}
+
+void MonitorPage::appendGasSample(double x, const SensorPoint &point)
+{
+    if (m_cards.isEmpty())
+        return;
+    ChannelCard *gasCard = m_cards.at(0);
+
+    if (m_tmTemps.size() > 1) {
+        const int stepIdx = qBound(0, gasCard->tmStepIndex(), m_tmTemps.size() - 1);
+        if (stepIdx < point.tmSteps.size()) {
+            const TmStepPoint &st = point.tmSteps.at(stepIdx);
+            if (st.ok && std::isfinite(st.rs))
+                gasCard->appendPoint(x, st.rs);
+        }
+        return;
+    }
+
+    if (std::isfinite(point.gas))
+        gasCard->appendPoint(x, point.gas);
 }
 
 void MonitorPage::appendSample()
@@ -752,7 +1001,9 @@ void MonitorPage::appendSample()
     const double x = m_history->secondsAt(last);
     const SensorPoint &point = m_history->at(last);
 
-    for (int ch = 0; ch < m_cards.size(); ++ch) {
+    syncGasTmConfig();
+    appendGasSample(x, point);
+    for (int ch = 1; ch < m_cards.size(); ++ch) {
         const double y = channelValue(point, ch);
         if (std::isfinite(y))
             m_cards.at(ch)->appendPoint(x, y);
@@ -777,7 +1028,9 @@ void MonitorPage::rebuild()
     const double minSec = m_windowSeconds > 0.0 ? (lastSec - m_windowSeconds) : -1e18;
 
     setUpdatesEnabled(false);
-    for (int ch = 0; ch < m_cards.size(); ++ch) {
+    syncGasTmConfig();
+    rebuildGasCard();
+    for (int ch = 1; ch < m_cards.size(); ++ch) {
         QVector<QPointF> pts;
         pts.reserve(n);
         for (int i = 0; i < n; ++i) {
@@ -790,6 +1043,7 @@ void MonitorPage::rebuild()
         }
         m_cards.at(ch)->setPoints(pts);
     }
+    syncPhaseMarkers();
     refreshReadouts();
     setUpdatesEnabled(true);
 }
@@ -805,6 +1059,17 @@ void MonitorPage::refreshReadouts()
     const SensorPoint &latest = m_history->at(n - 1);
     const int refIdx = qMax(0, n - 11);
 
+    const int stepIdx = (!m_cards.isEmpty() && m_tmTemps.size() > 1)
+        ? qBound(0, m_cards.at(0)->tmStepIndex(), m_tmTemps.size() - 1)
+        : -1;
+    const auto gasValueOf = [this, stepIdx](const SensorPoint &pt) -> double {
+        if (stepIdx >= 0 && stepIdx < pt.tmSteps.size()) {
+            const TmStepPoint &st = pt.tmSteps.at(stepIdx);
+            return st.ok ? st.rs : qQNaN();
+        }
+        return pt.gas;
+    };
+
     for (int ch = 0; ch < m_cards.size(); ++ch) {
         double lo = 1e300;
         double hi = -1e300;
@@ -813,7 +1078,7 @@ void MonitorPage::refreshReadouts()
         for (int i = 0; i < n; ++i) {
             if (m_history->secondsAt(i) < minSec)
                 continue;
-            const double y = channelValue(m_history->at(i), ch);
+            const double y = (ch == 0) ? gasValueOf(m_history->at(i)) : channelValue(m_history->at(i), ch);
             if (!std::isfinite(y))
                 continue;
             if (y < lo) lo = y;
@@ -821,8 +1086,8 @@ void MonitorPage::refreshReadouts()
             sum += y;
             ++validCount;
         }
-        const double curVal = channelValue(latest, ch);
-        const double refVal = channelValue(m_history->at(refIdx), ch);
+        const double curVal = (ch == 0) ? gasValueOf(latest) : channelValue(latest, ch);
+        const double refVal = (ch == 0) ? gasValueOf(m_history->at(refIdx)) : channelValue(m_history->at(refIdx), ch);
         const double delta = (std::isfinite(curVal) && std::isfinite(refVal) && n >= 2)
                                  ? (curVal - refVal)
                                  : qQNaN();
@@ -883,4 +1148,5 @@ void MonitorPage::applyTheme(bool dark)
         m_actionTabs->applyTheme(dark);
     for (ChannelCard *card : m_cards)
         card->applyTheme(dark);
+    syncPhaseMarkers();
 }

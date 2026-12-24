@@ -12,6 +12,7 @@
 
 class QLabel;
 class QGraphicsLineItem;
+class QGraphicsRectItem;
 class QGraphicsSimpleTextItem;
 class QLineSeries;
 class QSplineSeries;
@@ -71,9 +72,10 @@ public:
     // 非有限值照旧丢掉（与 appendPoint 同一口径）。无返回值。
     void setPoints(const QVector<QPointF> &points);
 
-    // 标记线（x = 自采集起点的秒数）：手动打点用，画一条贯穿绘图区的竖虚线；
-    // label 非空时在竖线顶部显示一段文字（如「肉类」「水果」）。
-    void addMarker(double x, const QString &label = QString());
+    // 标记线（x = 自采集起点的秒数）：手动打点或阶段切换用，画一条贯穿绘图区的竖虚线；
+    // label 非空时在竖线顶部显示一段带微衬底的小字（如「基线」「暴露」「恢复」）。
+    // color 无效时沿用 ChartTheme::current().mark。
+    void addMarker(double x, const QString &label = QString(), const QColor &color = QColor());
     void clearMarkers();
 
     void clearData();
@@ -99,6 +101,16 @@ public:
 
     // 悬停读数卡展示的通道名与单位（即使图表内置 title 为空也能完整显示）
     void setHoverMeta(const QString &name, const QString &unit);
+    // 动态切换主曲线主题色（如在多温阶气体卡片中切换 200°C / 260°C / 320°C / 380°C）
+    void setPrimaryColor(const QColor &color);
+
+    // 多温阶叠加曲线接口（用于多步温度调制同屏多曲线展示）：
+    // 主曲线仍作为第 0 条（通过 setPoints/appendPoint 驱动），此处传入其余叠加曲线定义。
+    void setOverlayConfig(const QVector<QPair<QString, QColor>> &defs, const QString &primaryLabel = QString());
+    void setOverlayPoints(int index, const QVector<QPointF> &points);
+    void appendOverlayPoint(int index, double x, double y);
+    void clearOverlays();
+    bool hasOverlays() const { return !m_overlays.isEmpty(); }
 
     double minWidth() const { return 210.0; }
     double minHeight() const { return 150.0; }
@@ -118,7 +130,9 @@ private:
     struct Marker
     {
         double x = 0.0;
+        QColor color;
         QGraphicsLineItem *item = nullptr;
+        QGraphicsRectItem *bg = nullptr;
         QGraphicsSimpleTextItem *text = nullptr;
     };
 
@@ -153,6 +167,21 @@ private:
     void placeValueLabel();
     void hideHover();
 
+    struct OverlaySeries
+    {
+        QString label;
+        QColor color;
+        QLineSeries *line = nullptr;
+        QSplineSeries *spline = nullptr;
+        QVector<QPointF> raw;
+        int rawAtLastRebuild = 0;
+    };
+
+    void rebuildOverlaySeries(OverlaySeries &ov);
+    void pruneOverlayToWindow(OverlaySeries &ov, double xLast, bool force = false);
+    QXYSeries *activeOverlaySeries(const OverlaySeries &ov) const;
+    QXYSeries *inactiveOverlaySeries(const OverlaySeries &ov) const;
+
     // 悬停状态：m_hoverVisible=false 时不画气泡
     bool m_hoverVisible = false;
     bool m_forceIntegerY = false;
@@ -160,6 +189,8 @@ private:
     QPoint m_hoverPixel;  // 鼠标位置（视口坐标）
     QString m_hoverName;
     QString m_hoverUnit;
+    QString m_primaryLabel;
+    QVector<OverlaySeries> m_overlays;
 
     QChart *m_chart = nullptr;
     QXYSeries *m_series = nullptr;      // 当前可见的 series（直线或平滑）

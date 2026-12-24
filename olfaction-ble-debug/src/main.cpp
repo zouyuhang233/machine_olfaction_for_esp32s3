@@ -14,12 +14,15 @@
 #include <QPixmap>
 #include <QScreen>
 #include <QSettings>
+#include <QPushButton>
+#include <QLineEdit>
 #include <QTimer>
 #include <QThread>
 #include <QDir>
 #include <QTextStream>
 
 #include "MainWindow.h"
+#include "WiFiPage.h"
 
 namespace {
 // 用屏幕抓取而不是 QWidget::grab()：后者在某些图标/特效组合下会崩
@@ -248,6 +251,31 @@ int main(int argc, char *argv[])
         }
     }
 
+    // 验收用：给 WiFi 密码框填个示例密码；带 --wifi-show-pass 时再点亮小眼睛
+    const bool wifiShowPass = args.contains(QStringLiteral("--wifi-show-pass"));
+    if (wifiShowPass || args.contains(QStringLiteral("--wifi-fill-pass"))) {
+        QTimer::singleShot(1500, &window, [&window, wifiShowPass]() {
+            for (WiFiPage *page : window.findChildren<WiFiPage *>()) {
+                for (QLineEdit *edit : page->findChildren<QLineEdit *>()) {
+                    if (edit->echoMode() == QLineEdit::Password && edit->text().isEmpty())
+                        edit->setText(QStringLiteral("olfdemo888"));
+                }
+                if (wifiShowPass)
+                    page->togglePasswordVisibility();
+            }
+        });
+    }
+    // 验收用：延时点开「新建批次」弹窗，便于截图检查环境域自动填充
+    if (args.contains(QStringLiteral("--open-new-batch"))) {
+        const int batchDelay = args.contains(QStringLiteral("--batch-delay"))
+            ? args.at(args.indexOf(QStringLiteral("--batch-delay")) + 1).toInt() : 4000;
+        QTimer::singleShot(batchDelay, &window, [&window]() {
+            const QList<QPushButton *> buttons = window.findChildren<QPushButton *>();
+            for (QPushButton *button : buttons) {
+                if (button->text() == QStringLiteral("新建批次")) { button->click(); break; }
+            }
+        });
+    }
     const int screenshotIndex = args.indexOf(QStringLiteral("--screenshot"));
     if (screenshotIndex >= 0 && screenshotIndex + 1 < args.size()) {
         const QString path = args.at(screenshotIndex + 1);
@@ -257,7 +285,9 @@ int main(int argc, char *argv[])
             delay = args.at(delayIndex + 1).toInt();
         QTimer::singleShot(delay, &app,
                            [&window, &app, path]() {
-                               const QPixmap shot = captureWindow(window);
+                               // 有模态弹窗时抓弹窗（对话框是独立顶层窗口）
+                               QWidget *target = QApplication::activeModalWidget();
+                               const QPixmap shot = target ? captureWindow(*target) : captureWindow(window);
                                shot.save(path);
                                app.quit();
                            });

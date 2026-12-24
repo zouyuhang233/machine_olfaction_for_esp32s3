@@ -27,5 +27,8 @@
     <file>assets/icons/key_ok_dark.svg</file>
     <file>assets/icons/key_back_light.svg</file>
     <file>assets/icons/key_back_dark.svg</file>
+    <file>assets/icons/eye_show.svg</file>
+    <file>assets/icons/eye_hide.svg</file>
+    <file>assets/icons/chevron_down.svg</file>
   </qresource>
 </RCC>

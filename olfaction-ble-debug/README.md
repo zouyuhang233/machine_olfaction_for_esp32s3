@@ -210,7 +210,7 @@ C:\Users\<用户名>\Desktop\MSF-TM_FFE_调试台_白底.exe
 上位机现在是主力测试数据采集与直传端：录制三阶段真实数据，一键写入科研数据集平台（`https://zouyuhang.online/olfaction/`，MySQL `olfaction_h5` 的 `ds_*` 表）。
 
 - **网站连接**：API 地址默认 `https://zouyuhang.online/olfaction/api`，上传密钥走密码掩码输入，点「测试连接」调用 `GET /api/ping` 后绿色胶囊显示「已连接 · N 批次 / M 样本」（失败会直接给出原因）；「打开数据集网站」用 `QDesktopServices` 打开官网。地址与密钥保存在 `QSettings`（`HKCU\Software\OlfactionLab\OlfactionBleDebug`）。
-- **批次与标注**：批次下拉从 `GET /api/batches` 同步（显示编码 · 大类 · 环境域 · 样本数），「新建批次」弹窗提交 `POST /api/batches`（大类 / 子类 / 环境域 / 重量 / 容器 / 备注）；新鲜度、可食用性、存放时长、感官评分、备注随样本上报。
+- **批次与标注**：批次下拉从 `GET /api/batches` 同步（显示编码 · 大类 · 环境域 · 样本数），「新建批次」弹窗提交 `POST /api/batches`（大类 / 子类 / 环境域 / 重量 / 容器 / 备注）；环境域是可编辑下拉框：打开时自动带入上位机最新实测温湿度（如「实测 19.6℃ / 70.5%RH」），也可下拉选预设或直接改字（自定义/实测原文会并入备注 `origin_note`）；新鲜度、可食用性、存放时长、感官评分、备注随样本上报。
 - **三阶段录制**：基线 10 s / 暴露 30 s / 恢复 15 s 可改，也可勾「手动结束」自己切阶段。录制期间把 `onLineReceived` 解析到的**同一份真实 sensor 帧**（1 Hz）按 `rel_ms` + `phase` 收集，界面显示阶段进度条、已采帧数、总时长，以及实时 Rs / CO₂ / 温度 / 湿度；固件 `heat_stable=false` 时给出「加热未稳定」提醒。
 - **自动直传**：录制结束组装 `POST /api/samples/upload`（`source_client=qt-host`，带 `X-Dataset-Token`），成功后展示服务端返回的 `sample_code` 与统计特征（R0、Rs 均值、Rs/R0 min、Rs 斜率、CO₂ 均值/峰值、绝对湿度、加热稳定占比），并刷新批次统计。
 - **离线缓存防丢**：上传时断网或服务返回非 2xx，整条 JSON 落盘到 `%APPDATA%\OlfactionLab\OlfactionBleDebug\offline_queue\`，界面显示「待补传 N 条」，点「一键补传」按时间顺序重试，成功即删除文件；「打开缓存目录」直接定位。

@@ -1,12 +1,17 @@
 #include "WiFiPage.h"
 
+#include <QAction>
 #include <QGridLayout>
 #include <QComboBox>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QToolButton>
+#include <QTimer>
+#include <QEvent>
 #include <QVBoxLayout>
 
 namespace {
@@ -120,6 +125,27 @@ WiFiPage::WiFiPage(QWidget *parent)
     m_passEdit->setEchoMode(QLineEdit::Password);
     m_passEdit->setClearButtonEnabled(true);
     m_passEdit->setMinimumHeight(36);
+
+    // 密码右侧小眼睛：默认隐藏（圆点），点一下明文显示，再点回到圆点。
+    // 不用 QLineEdit::addAction（Qt 6.11.1 在退出析构时会堆损坏），改为
+    // 直接叠一个透明 QToolButton 在输入框右侧，位置在 eventFilter 里跟着重排。
+    m_passEye = new QToolButton(m_passEdit);
+    m_passEye->setObjectName(QStringLiteral("passEye"));
+    m_passEye->setIcon(QIcon(QStringLiteral(":/assets/icons/eye_show.svg")));
+    m_passEye->setIconSize(QSize(18, 18));
+    m_passEye->setFixedSize(30, 30);
+    m_passEye->setCursor(Qt::PointingHandCursor);
+    m_passEye->setFocusPolicy(Qt::NoFocus);
+    m_passEye->setToolTip(QStringLiteral("显示密码"));
+    m_passEye->setStyleSheet(QStringLiteral(
+        "QToolButton { background: transparent; border: none; border-radius: 6px; }"
+        "QToolButton:hover { background: rgba(128, 128, 128, 0.16); }"));
+    connect(m_passEye, &QToolButton::clicked, this, &WiFiPage::togglePasswordVisibility);
+    m_passEdit->setTextMargins(0, 0, 30, 0);   // 给眼睛让出位置，文字不压到图标下面
+    m_passEdit->installEventFilter(this);
+    connect(m_passEdit, &QLineEdit::textChanged, this, [this]() {
+        QTimer::singleShot(0, this, [this]() { positionEyeButton(); });
+    });
     grid->addWidget(m_passEdit, 1, 1, 1, 2);
 
     formLayout->addLayout(grid);
@@ -379,4 +405,59 @@ void WiFiPage::handleScanFinished(int exitCode, QProcess::ExitStatus status)
     else if (!networks.isEmpty())
         m_ssidCombo->setCurrentIndex(0);
     m_ssidCombo->blockSignals(false);
+}
+
+WiFiPage::~WiFiPage()
+{
+    // 析构时子控件会继续派发 Resize/Hide 等事件；先摘掉过滤器，
+    // 否则 eventFilter 里可能碰到已经销毁的眼睛按钮（悬空指针 → 堆损坏）
+    if (m_passEdit)
+        m_passEdit->removeEventFilter(this);
+}
+
+void WiFiPage::togglePasswordVisibility()
+{
+    if (!m_passEdit)
+        return;
+    const bool wasHidden = m_passEdit->echoMode() == QLineEdit::Password;
+    m_passEdit->setEchoMode(wasHidden ? QLineEdit::Normal : QLineEdit::Password);
+    if (m_passEye) {
+        m_passEye->setIcon(QIcon(wasHidden ? QStringLiteral(":/assets/icons/eye_hide.svg")
+                                            : QStringLiteral(":/assets/icons/eye_show.svg")));
+        m_passEye->setToolTip(wasHidden ? QStringLiteral("隐藏密码") : QStringLiteral("显示密码"));
+    }
+    m_passEdit->setFocus();
+}
+
+// 让小眼睛贴在密码框右侧：有清除按钮(X)时排在它左边，没有时直接贴右缘
+void WiFiPage::positionEyeButton()
+{
+    if (!m_passEdit || !m_passEye)
+        return;
+    int right = m_passEdit->width() - 6;
+
+    if (m_passEdit->isClearButtonEnabled()) {
+        const QList<QToolButton *> buttons = m_passEdit->findChildren<QToolButton *>();
+        for (QToolButton *btn : buttons) {
+            if (btn == m_passEye || !btn->isVisible())
+                continue;
+            // 清除按钮在右侧，且比眼睛宽，据此识别出来
+            if (btn->geometry().right() > m_passEdit->width() / 2)
+                right = qMin(right, btn->x() - 4);
+        }
+    }
+
+    const int x = qMax(0, right - m_passEye->width());
+    const int y = qMax(0, (m_passEdit->height() - m_passEye->height()) / 2);
+    m_passEye->move(x, y);
+    m_passEye->raise();
+}
+
+bool WiFiPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_passEdit &&
+        (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::LayoutRequest)) {
+        positionEyeButton();
+    }
+    return QWidget::eventFilter(watched, event);
 }

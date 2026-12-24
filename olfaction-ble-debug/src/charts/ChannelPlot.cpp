@@ -251,14 +251,18 @@ void ChannelPlot::setMaxWindowSec(double sec)
         return;
     m_maxWindowSec = next;
     // 切到有限窗口时立即按新窗口裁一次；切回不限窗口不会恢复已丢的点（方案 B 的约定）。
-    if (m_maxWindowSec > 0.0 && !m_raw.isEmpty())
-        pruneRawToWindow(m_raw.last().x(), true);
+    if (m_maxWindowSec > 0.0 && !m_raw.isEmpty()) {
+        const double xLast = m_raw.last().x();
+        pruneRawToWindow(xLast, true);
+        for (OverlaySeries &ov : m_overlays)
+            pruneOverlayToWindow(ov, xLast, true);
+    }
     if (activeSeries()->count() > 0)
         rescale();
 }
 
 // 加一条标记竖线：建好场景项后立刻按当前几何摆好
-void ChannelPlot::addMarker(double x, const QString &label)
+void ChannelPlot::addMarker(double x, const QString &label, const QColor &color)
 {
     if (!qIsFinite(x) || !m_chart || !m_chart->scene())
         return;
@@ -268,19 +272,25 @@ void ChannelPlot::addMarker(double x, const QString &label)
     item->setAcceptedMouseButtons(Qt::NoButton);
     m_chart->scene()->addItem(item);
 
+    QGraphicsRectItem *bg = nullptr;
     QGraphicsSimpleTextItem *text = nullptr;
     if (!label.isEmpty()) {
+        bg = new QGraphicsRectItem();
+        bg->setZValue(11);
+        bg->setAcceptedMouseButtons(Qt::NoButton);
+        m_chart->scene()->addItem(bg);
+
         text = new QGraphicsSimpleTextItem(label);
-        text->setZValue(11);
+        text->setZValue(12);
         text->setAcceptedMouseButtons(Qt::NoButton);
         QFont f;
-        f.setPointSizeF(8.0);
+        f.setPointSizeF(7.5);
         f.setBold(true);
         text->setFont(f);
         m_chart->scene()->addItem(text);
     }
 
-    m_markers.append(Marker{x, item, text});
+    m_markers.append(Marker{x, color, item, bg, text});
     applyMarkerStyle();
     syncMarkers();
 }
@@ -291,26 +301,38 @@ void ChannelPlot::clearMarkers()
     for (const Marker &m : m_markers) {
         if (m_chart && m_chart->scene()) {
             m_chart->scene()->removeItem(m.item);
+            if (m.bg)
+                m_chart->scene()->removeItem(m.bg);
             if (m.text)
                 m_chart->scene()->removeItem(m.text);
         }
         delete m.item;
+        delete m.bg;
         delete m.text;
     }
     m_markers.clear();
 }
 
-// 标记线样式：主题色细虚线；文字也用同一标记色
+// 标记线样式：支持自定义语义色，默认沿用 ChartTheme::current().mark；文字带微衬底提升可读性
 void ChannelPlot::applyMarkerStyle()
 {
-    const QColor color = ChartTheme::current().mark; // 与「标记位置」按钮同色
-    QPen pen(color);
-    pen.setWidthF(1.4);
-    pen.setStyle(Qt::DashLine);
+    const ChartTheme::Colors tc = ChartTheme::current();
+    QColor bgColor = tc.panel;
+    bgColor.setAlpha(232);
     for (const Marker &m : m_markers) {
+        const QColor color = m.color.isValid() ? m.color : tc.mark;
+        QPen pen(color);
+        pen.setWidthF(1.25);
+        pen.setStyle(Qt::DashLine);
         m.item->setPen(pen);
         if (m.text)
             m.text->setBrush(QBrush(color));
+        if (m.bg) {
+            QColor border = color;
+            border.setAlpha(90);
+            m.bg->setBrush(QBrush(bgColor));
+            m.bg->setPen(QPen(border, 0.8));
+        }
     }
 }
 
@@ -326,10 +348,17 @@ void ChannelPlot::syncMarkers()
     const double xMax = m_axisX->max();
     const double y0 = m_axisY->min();
     const double y1 = m_axisY->max();
+    const QRectF area = m_chart->plotArea();
+
+    // 记录已摆放文字的水平区间，两条标记太近时自动下错一行防重叠
+    QVector<QRectF> placed;
+    placed.reserve(m_markers.size());
 
     for (Marker &m : m_markers) {
         const bool visible = (m.x >= xMin && m.x <= xMax);
         m.item->setVisible(visible);
+        if (m.bg)
+            m.bg->setVisible(visible);
         if (m.text)
             m.text->setVisible(visible);
         if (!visible)
@@ -338,13 +367,36 @@ void ChannelPlot::syncMarkers()
         const QPointF top = m_chart->mapToPosition(QPointF(m.x, y1), m_series);
         m.item->setLine(QLineF(m_chart->mapToPosition(QPointF(m.x, y0), m_series), top));
         if (m.text) {
-            // 文字贴在竖线顶端右侧；靠近右边界时向左收，避免被裁掉
-            const qreal textW = m.text->boundingRect().width();
-            qreal textX = top.x() + 3.0;
-            const qreal maxX = m_chart->plotArea().right() - textW - 2.0;
-            if (textX > maxX)
-                textX = qMax(m_chart->plotArea().left() + 2.0, maxX);
-            m.text->setPos(textX, m_chart->plotArea().top() + 2.0);
+            const QRectF br = m.text->boundingRect();
+            const qreal padX = 3.5;
+            const qreal padY = 1.0;
+            const qreal boxW = br.width() + padX * 2.0;
+            const qreal boxH = br.height() + padY * 2.0;
+
+            qreal boxX = top.x() + 3.0;
+            const qreal maxX = area.right() - boxW - 2.0;
+            if (boxX > maxX)
+                boxX = qMax(area.left() + 2.0, maxX);
+
+            qreal boxY = area.top() + 3.0;
+            for (int row = 0; row < 3; ++row) {
+                const QRectF cand(boxX, boxY, boxW, boxH);
+                bool overlap = false;
+                for (const QRectF &p : placed) {
+                    if (cand.intersects(p.adjusted(-2.0, -1.0, 2.0, 1.0))) {
+                        overlap = true;
+                        break;
+                    }
+                }
+                if (!overlap)
+                    break;
+                boxY += boxH + 3.0;
+            }
+            const QRectF boxRect(boxX, boxY, boxW, boxH);
+            placed.append(boxRect);
+            if (m.bg)
+                m.bg->setRect(boxRect);
+            m.text->setPos(boxX + padX, boxY + padY);
         }
     }
 }
@@ -359,6 +411,12 @@ void ChannelPlot::clearData()
     m_raw.clear();
     m_lastLimit = 0;
     m_rawAtLastRebuild = 0;
+    for (OverlaySeries &ov : m_overlays) {
+        if (ov.line) ov.line->clear();
+        if (ov.spline) ov.spline->clear();
+        ov.raw.clear();
+        ov.rawAtLastRebuild = 0;
+    }
     m_axisX->setRange(kTimeOriginSec, kTimeOriginSec + kMinWindowSec);
     // 刻度数也要回到"小窗口"那一档，否则清空后范围缩回 1~2 秒、刻度数还留着
     // 采集时的 5 格，又会变成 1/1/2/2/2
@@ -405,6 +463,8 @@ void ChannelPlot::resizeEvent(QResizeEvent *event)
     if (m_raw.size() > limit && m_lastLimit > 0
         && (limit > m_lastLimit * 5 / 4 || limit < m_lastLimit * 4 / 5)) {
         rebuildDisplaySeries();
+        for (OverlaySeries &ov : m_overlays)
+            rebuildOverlaySeries(ov);
         update();
     }
 }
@@ -423,6 +483,15 @@ void ChannelPlot::applySeriesStyle()
     pen.setJoinStyle(Qt::RoundJoin);
     m_lineSeries->setPen(pen);
     m_splineSeries->setPen(pen);
+
+    for (const OverlaySeries &ov : m_overlays) {
+        QPen ovPen(ov.color);
+        ovPen.setWidthF(qMax(1.6, width - 0.15));
+        ovPen.setCapStyle(Qt::RoundCap);
+        ovPen.setJoinStyle(Qt::RoundJoin);
+        if (ov.line) ov.line->setPen(ovPen);
+        if (ov.spline) ov.spline->setPen(ovPen);
+    }
 }
 
 QXYSeries *ChannelPlot::activeSeries() const
@@ -439,12 +508,17 @@ QAreaSeries *ChannelPlot::activeArea() const
 void ChannelPlot::updateSeriesVisibility()
 {
     const bool smooth = m_smooth;
+    const bool wantArea = (m_style == ChartStyle::Gradient) && m_overlays.isEmpty();
     m_lineSeries->setVisible(!smooth);
     m_splineSeries->setVisible(smooth);
-    m_lineArea->setVisible(!smooth && m_style == ChartStyle::Gradient);
-    m_splineArea->setVisible(smooth && m_style == ChartStyle::Gradient);
+    m_lineArea->setVisible(!smooth && wantArea);
+    m_splineArea->setVisible(smooth && wantArea);
     m_series = activeSeries();
     m_area = activeArea();
+    for (const OverlaySeries &ov : m_overlays) {
+        if (ov.line) ov.line->setVisible(!smooth);
+        if (ov.spline) ov.spline->setVisible(smooth);
+    }
 }
 
 void ChannelPlot::setSmooth(bool smooth)
@@ -458,6 +532,10 @@ void ChannelPlot::setSmooth(bool smooth)
     // 刚切过来的那条是空的（抽稀只喂当前可见的那条）→ 按当前宽度重建一次
     if (activeSeries()->count() == 0 && !m_raw.isEmpty())
         rebuildDisplaySeries();
+    for (OverlaySeries &ov : m_overlays) {
+        if (!ov.raw.isEmpty() && activeOverlaySeries(ov)->count() == 0)
+            rebuildOverlaySeries(ov);
+    }
     if (activeSeries()->count() == 0)
         resetYRange();
     else
@@ -502,10 +580,10 @@ void ChannelPlot::applyChartStyle()
     if (m_axisX)
         m_axisX->setGridLineVisible(m_style != ChartStyle::Minimal);
 
-    // ---- 曲线下方的渐变面积：只有「渐变」档显示 ----
+    // ---- 曲线下方的渐变面积：只有「渐变」档且无叠加曲线时显示，避免多曲线叠色发糊 ----
     if (!m_lineArea || !m_splineArea)
         return;
-    const bool wantArea = (m_style == ChartStyle::Gradient);
+    const bool wantArea = (m_style == ChartStyle::Gradient) && m_overlays.isEmpty();
     if (!wantArea) {
         m_lineArea->setVisible(false);
         m_splineArea->setVisible(false);
@@ -661,6 +739,138 @@ void ChannelPlot::setHoverMeta(const QString &name, const QString &unit)
     m_hoverUnit = unit;
 }
 
+void ChannelPlot::setPrimaryColor(const QColor &color)
+{
+    if (!color.isValid() || m_color == color)
+        return;
+    m_color = color;
+    applySeriesStyle();
+    applyChartStyle();
+    applyValueStyle();
+    viewport()->update();
+}
+
+QXYSeries *ChannelPlot::activeOverlaySeries(const OverlaySeries &ov) const
+{
+    return m_smooth ? static_cast<QXYSeries *>(ov.spline)
+                    : static_cast<QXYSeries *>(ov.line);
+}
+
+QXYSeries *ChannelPlot::inactiveOverlaySeries(const OverlaySeries &ov) const
+{
+    return m_smooth ? static_cast<QXYSeries *>(ov.line)
+                    : static_cast<QXYSeries *>(ov.spline);
+}
+
+void ChannelPlot::rebuildOverlaySeries(OverlaySeries &ov)
+{
+    if (ov.raw.isEmpty()) {
+        if (ov.line) ov.line->clear();
+        if (ov.spline) ov.spline->clear();
+        return;
+    }
+    const int limit = displayPointLimit();
+    activeOverlaySeries(ov)->replace(ChartUtils::decimateMinMax(ov.raw, limit));
+    inactiveOverlaySeries(ov)->clear();
+    ov.rawAtLastRebuild = ov.raw.size();
+}
+
+void ChannelPlot::pruneOverlayToWindow(OverlaySeries &ov, double xLast, bool force)
+{
+    if (m_maxWindowSec <= 0.0 || ov.raw.size() < 2)
+        return;
+    const double keepFrom = xLast - m_maxWindowSec;
+    const double margin = qMax(5.0, m_maxWindowSec * 0.02);
+    if (!force && ov.raw.first().x() >= keepFrom - margin)
+        return;
+    int drop = 0;
+    while (drop < ov.raw.size() && ov.raw.at(drop).x() < keepFrom)
+        ++drop;
+    if (drop <= 1)
+        return;
+    --drop;
+    ov.raw.remove(0, drop);
+    ov.rawAtLastRebuild = qMax(0, ov.rawAtLastRebuild - drop);
+    rebuildOverlaySeries(ov);
+}
+
+void ChannelPlot::clearOverlays()
+{
+    if (m_overlays.isEmpty() && m_primaryLabel.isEmpty())
+        return;
+    for (OverlaySeries &ov : m_overlays) {
+        if (m_chart) {
+            if (ov.line) m_chart->removeSeries(ov.line);
+            if (ov.spline) m_chart->removeSeries(ov.spline);
+        }
+        delete ov.line;
+        delete ov.spline;
+    }
+    m_overlays.clear();
+    m_primaryLabel.clear();
+    updateSeriesVisibility();
+    applyChartStyle();
+    if (!m_raw.isEmpty())
+        rescale();
+    viewport()->update();
+}
+
+void ChannelPlot::setOverlayConfig(const QVector<QPair<QString, QColor>> &defs, const QString &primaryLabel)
+{
+    clearOverlays();
+    m_primaryLabel = primaryLabel;
+    for (const auto &def : defs) {
+        OverlaySeries ov;
+        ov.label = def.first;
+        ov.color = def.second;
+        ov.line = new QLineSeries();
+        ov.spline = new QSplineSeries();
+        m_chart->addSeries(ov.line);
+        m_chart->addSeries(ov.spline);
+        ov.line->attachAxis(m_axisX);
+        ov.line->attachAxis(m_axisY);
+        ov.spline->attachAxis(m_axisX);
+        ov.spline->attachAxis(m_axisY);
+        m_overlays.append(ov);
+    }
+    updateSeriesVisibility();
+    applySeriesStyle();
+    applyChartStyle();
+}
+
+void ChannelPlot::setOverlayPoints(int index, const QVector<QPointF> &points)
+{
+    if (index < 0 || index >= m_overlays.size())
+        return;
+    OverlaySeries &ov = m_overlays[index];
+    ov.raw.clear();
+    ov.raw.reserve(points.size());
+    for (const QPointF &pt : points) {
+        if (qIsFinite(pt.x()) && qIsFinite(pt.y()))
+            ov.raw.append(pt);
+    }
+    rebuildOverlaySeries(ov);
+    rescale();
+}
+
+void ChannelPlot::appendOverlayPoint(int index, double x, double y)
+{
+    if (index < 0 || index >= m_overlays.size() || !qIsFinite(y))
+        return;
+    OverlaySeries &ov = m_overlays[index];
+    if (m_maxWindowSec > 0.0)
+        pruneOverlayToWindow(ov, x);
+    ov.raw.append(QPointF(x, y));
+    const int limit = displayPointLimit();
+    activeOverlaySeries(ov)->append(x, y);
+    if (ov.raw.size() > limit) {
+        const int batch = qMax(50, limit / 4);
+        if (ov.raw.size() - ov.rawAtLastRebuild >= batch)
+            rebuildOverlaySeries(ov);
+    }
+    rescale();
+}
+
 // 按 Y 量程跨度选小数位。原来的固定 "%.2f" 在大量程下会输出 65535.00 这种长标签，
 // 小图（190px 宽）里纵轴标签一长，绘图区就被挤掉一大块。这里只在量程很大时收窄。
 void ChannelPlot::applyYLabelFormat()
@@ -727,6 +937,22 @@ void ChannelPlot::rescale()
                 continue;
             if (y < yMin) yMin = y;
             if (y > yMax) yMax = y;
+        }
+        // 叠加多曲线（如多温阶模式）同步纳入 Y 轴量程，避免顶部/底部曲线出界
+        for (const OverlaySeries &ov : m_overlays) {
+            if (ov.raw.isEmpty())
+                continue;
+            auto oit = std::lower_bound(ov.raw.cbegin(), ov.raw.cend(), xLo,
+                                        [](const QPointF &p, double v) { return p.x() < v; });
+            if (oit != ov.raw.cbegin())
+                --oit;
+            for (; oit != ov.raw.cend(); ++oit) {
+                const double y = oit->y();
+                if (!qIsFinite(y))
+                    continue;
+                if (y < yMin) yMin = y;
+                if (y > yMax) yMax = y;
+            }
         }
         if (yMin > yMax)
             return;
@@ -854,20 +1080,27 @@ void ChannelPlot::paintEvent(QPaintEvent *event)
     QPainter p(viewport());
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    // 1) 最新采样点实时发光节点（未悬停或远离最新点时展示，增强仪器生命感）
-    const QPointF lastScene = m_chart->mapToPosition(m_raw.last(), m_series);
-    if (plotRect.adjusted(-2, -2, 2, 2).contains(lastScene)) {
+    // 1) 最新采样点实时发光节点（主曲线 + 多温阶叠加曲线）
+    const auto drawLiveDot = [&](const QPointF &valPt, const QColor &col) {
+        const QPointF lastScene = m_chart->mapToPosition(valPt, m_series);
+        if (!plotRect.adjusted(-2, -2, 2, 2).contains(lastScene))
+            return;
         const QPointF lastPt = mapFromScene(lastScene);
-        QColor halo = m_color;
-        halo.setAlpha(ChartTheme::isDark() ? 72 : 52);
+        QColor halo = col;
+        halo.setAlpha(ChartTheme::isDark() ? 68 : 48);
         p.setPen(Qt::NoPen);
         p.setBrush(halo);
-        p.drawEllipse(lastPt, 6.5, 6.5);
+        p.drawEllipse(lastPt, 5.8, 5.8);
 
-        p.setPen(QPen(c.panel, 1.8));
-        p.setBrush(m_color);
-        p.drawEllipse(lastPt, 3.6, 3.6);
+        p.setPen(QPen(c.panel, 1.6));
+        p.setBrush(col);
+        p.drawEllipse(lastPt, 3.2, 3.2);
+    };
+    for (const OverlaySeries &ov : m_overlays) {
+        if (!ov.raw.isEmpty())
+            drawLiveDot(ov.raw.last(), ov.color);
     }
+    drawLiveDot(m_raw.last(), m_color);
 
     if (!m_hoverVisible)
         return;
@@ -899,6 +1132,40 @@ void ChannelPlot::paintEvent(QPaintEvent *event)
     p.setPen(QPen(c.panel, 2.2));
     p.setBrush(m_color);
     p.drawEllipse(dot, 4.4, 4.4);
+
+    if (!m_overlays.isEmpty()) {
+        // 多温阶叠加模式：同时间点标出各温阶定位点并拼接紧凑读数
+        QStringList segs;
+        if (!m_primaryLabel.isEmpty()) {
+            segs << QStringLiteral("%1 %2%3")
+                        .arg(m_primaryLabel, QString::number(m_hoverPoint.y(), 'f', 1), m_hoverUnit);
+        }
+        for (const OverlaySeries &ov : m_overlays) {
+            if (ov.raw.isEmpty())
+                continue;
+            auto it = std::lower_bound(ov.raw.cbegin(), ov.raw.cend(), m_hoverPoint.x(),
+                                       [](const QPointF &pt, double v) { return pt.x() < v; });
+            int idx = int(it - ov.raw.cbegin());
+            if (idx >= ov.raw.size()) idx = ov.raw.size() - 1;
+            if (idx > 0 && qAbs(ov.raw.at(idx - 1).x() - m_hoverPoint.x()) <= qAbs(ov.raw.at(idx).x() - m_hoverPoint.x()))
+                --idx;
+            const QPointF ovPt = ov.raw.at(idx);
+            const QPointF ovDot = mapFromScene(m_chart->mapToPosition(ovPt, m_series));
+            p.setPen(QPen(c.panel, 1.8));
+            p.setBrush(ov.color);
+            p.drawEllipse(ovDot, 3.8, 3.8);
+            segs << QStringLiteral("%1 %2%3")
+                        .arg(ov.label, QString::number(ovPt.y(), 'f', 1), m_hoverUnit);
+        }
+        const QString title = !m_hoverName.isEmpty() ? m_hoverName : QStringLiteral("温度调制多温阶");
+        ChartUtils::paintHoverBubble(p, dot.toPoint(), viewport()->size(),
+                                     QStringLiteral("%1  ·  t=%2 s")
+                                         .arg(title, QString::number(m_hoverPoint.x(), 'f', 1)),
+                                     m_color,
+                                     segs.join(QStringLiteral("   ")),
+                                     c);
+        return;
+    }
 
     const QString title = !m_hoverName.isEmpty() ? m_hoverName : m_chart->title();
     const QString valueStr = m_hoverUnit.isEmpty()
