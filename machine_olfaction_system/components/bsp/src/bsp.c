@@ -22,7 +22,7 @@ static void backlight_pwm_init(void)
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .duty_resolution = LEDC_TIMER_10_BIT,
         .timer_num = LEDC_TIMER_0,
-        .freq_hz = 5000,
+        .freq_hz = 20000, /* 20 kHz 无频闪、无拍屏条纹、无电感啸叫 */
         .clk_cfg = LEDC_AUTO_CLK,
     };
     ESP_ERROR_CHECK(ledc_timer_config(&timer));
@@ -90,14 +90,15 @@ esp_err_t bsp_init(void)
     gpio_set_level(BOARD_LCD_DC, 1);
 
     /* SPI2 总线：只写，无 MISO。
-     * 必须开 DMA：RGB565 一行 240*2 = 480 字节。 */
+     * 必须开 DMA：单次最大连续传输 16 行 RGB565（240 * 16 * 2 = 7680 字节），
+     * 配合双缓冲流水线大幅降低 SPI 事务开销，同时为 Wi-Fi/BLE 保留充足内部 SRAM。 */
     spi_bus_config_t bus = {
         .mosi_io_num = BOARD_LCD_MOSI,
         .miso_io_num = -1,
         .sclk_io_num = BOARD_LCD_SCLK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = BOARD_LCD_WIDTH * 2,    /* RGB565 一行 240*2 = 480 字节 */
+        .max_transfer_sz = BOARD_LCD_WIDTH * 16 * 2,
     };
     err = spi_bus_initialize(BOARD_LCD_SPI_HOST, &bus, SPI_DMA_CH_AUTO);
     if (err != ESP_OK) {
@@ -121,7 +122,8 @@ esp_err_t bsp_lcd_add_device(spi_device_handle_t *out_dev)
         .clock_speed_hz = BOARD_LCD_SPI_HZ,
         .mode = 0,                 /* CPOL=0, CPHA=0 */
         .spics_io_num = BOARD_LCD_CS,
-        .queue_size = 1,
+        .queue_size = 4,
+        .flags = SPI_DEVICE_NO_DUMMY,
     };
     return spi_bus_add_device(BOARD_LCD_SPI_HOST, &dev, out_dev);
 }

@@ -14,7 +14,7 @@
 
 static const char *TAG = "settings_sim";
 static const char *CFG_FILE = "sim_settings.bin";
-static const uint32_t CFG_MAGIC = 0x53494D32u; /* "SIM2" */
+static const uint32_t CFG_MAGIC = 0x53494D33u; /* "SIM3" */
 
 static app_settings_t s_settings;
 
@@ -28,6 +28,7 @@ static void set_defaults(void)
     s_settings.brightness = 100;
     s_settings.rotation = 0;
     s_settings.light_theme = false;
+    s_settings.menu_style = MENU_STYLE_CARDS;
     s_settings.fan_auto = true;
     s_settings.fan_speed = 50;
     s_settings.modbus_addr = 1;
@@ -41,6 +42,7 @@ static void clamp(void)
     if (s_settings.brightness < 10) s_settings.brightness = 10;
     if (s_settings.brightness > 100) s_settings.brightness = 100;
     s_settings.rotation &= 3;
+    if (s_settings.menu_style >= MENU_STYLE_COUNT) s_settings.menu_style = MENU_STYLE_CARDS;
     if (s_settings.fan_speed > 100) s_settings.fan_speed = 100;
     if (s_settings.modbus_addr < 1) s_settings.modbus_addr = 1;
     if (s_settings.modbus_addr > 247) s_settings.modbus_addr = 247;

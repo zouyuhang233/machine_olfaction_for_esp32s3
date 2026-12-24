@@ -56,6 +56,60 @@ static SemaphoreHandle_t s_sensor_lock;
 static SemaphoreHandle_t s_aux_lock;
 static aux_gas_data_t s_aux_cache;
 
+typedef struct {
+    const char *name;
+    uint32_t period_ms;
+    uint8_t step_count;
+    uint8_t primary_step;
+    bme690_heater_step_t steps[BME690_TM_MAX_STEPS];
+} heater_profile_desc_t;
+
+static const heater_profile_desc_t s_heater_profiles[HEATER_PROFILE_COUNT] = {
+    [HEATER_PROFILE_TM_4STEP] = {
+        .name = "tm_4step_200_260_320_380",
+        .period_ms = 1000,
+        .step_count = 4,
+        .primary_step = 2, /* 320°C 主通道，兼容旧 300°C 量级 */
+        .steps = {
+            {200, 150},
+            {260, 150},
+            {320, 150},
+            {380, 150},
+        },
+    },
+    [HEATER_PROFILE_TM_6STEP] = {
+        .name = "tm_6step_180_220_260_300_340_380",
+        .period_ms = 1500,
+        .step_count = 6,
+        .primary_step = 3, /* 300°C 主通道 */
+        .steps = {
+            {180, 150},
+            {220, 150},
+            {260, 150},
+            {300, 150},
+            {340, 150},
+            {380, 150},
+        },
+    },
+    [HEATER_PROFILE_FIXED_300] = {
+        .name = "fixed_300c_100ms",
+        .period_ms = 1000,
+        .step_count = 1,
+        .primary_step = 0,
+        .steps = {
+            {BME690_DEFAULT_HEATER_TEMP_C, BME690_DEFAULT_HEATER_DURATION_MS},
+        },
+    },
+};
+
+static const heater_profile_desc_t *heater_profile_desc(uint8_t profile_id)
+{
+    if (profile_id >= HEATER_PROFILE_COUNT) {
+        profile_id = HEATER_PROFILE_TM_4STEP;
+    }
+    return &s_heater_profiles[profile_id];
+}
+
 static QueueHandle_t s_audio_queue;
 static bool s_audio_ready;
 static const uint8_t s_audio_msgno[AUDIO_PROMPT_COUNT] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
@@ -137,10 +191,6 @@ bool history_capture_current(void)
     xSemaphoreGive(s_history_lock);
     ESP_LOGI(TAG, "历史记录新增: #%lu，共 %u 条",
              (unsigned long)sequence, (unsigned)count);
-
-    cloud_relay_notify_local_session(d.temp, d.humi, d.press, d.rs,
-                                     aux.scd41.present && aux.scd41.valid,
-                                     aux.scd41.co2_ppm, d.heat_stable);
     return true;
 }
 
@@ -208,6 +258,53 @@ static void sensor_cache_store(const bme690_sample_t *sample)
     d->heat_stable = sample->heat_stable;
     d->chip_id = sample->chip_id;
     d->variant_id = sample->variant_id;
+    d->heater_profile = sensor_heater_profile();
+    d->tm_step_count = 0;
+    d->age_ms = 0;
+    d->sample_count++;
+    s_sensor_cache.sample_us = sample->timestamp_us;
+
+    xSemaphoreGive(s_sensor_lock);
+}
+
+static void sensor_cache_store_tm(uint8_t profile_id, const bme690_tm_sample_t *tm)
+{
+    if (tm == NULL || s_sensor_lock == NULL) {
+        return;
+    }
+    if (xSemaphoreTake(s_sensor_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+
+    const bme690_sample_t *sample = &tm->env;
+    sensor_data_t *d = &s_sensor_cache.data;
+    d->tvoc = NAN;
+    d->eco2 = NAN;
+    d->temp = sample->valid ? sample->temperature_c : NAN;
+    d->humi = sample->valid ? sample->humidity_pct : NAN;
+    d->press = sample->valid ? sample->pressure_hpa : NAN;
+    d->rs = (sample->valid && sample->gas_valid &&
+             isfinite(sample->gas_resistance_ohm))
+                ? sample->gas_resistance_ohm / 1000.0f
+                : NAN;
+    d->present = true;
+    d->valid = sample->valid;
+    d->gas_valid = sample->gas_valid;
+    d->heat_stable = sample->heat_stable;
+    d->chip_id = sample->chip_id;
+    d->variant_id = sample->variant_id;
+    d->heater_profile = profile_id < HEATER_PROFILE_COUNT ? profile_id : HEATER_PROFILE_TM_4STEP;
+    if (tm->step_count > 1 && tm->step_count <= SENSOR_TM_MAX_STEPS) {
+        d->tm_step_count = tm->step_count;
+        for (uint8_t i = 0; i < tm->step_count; ++i) {
+            d->tm_steps[i].temp_c = tm->steps[i].temp_c;
+            d->tm_steps[i].dur_ms = tm->steps[i].dur_ms;
+            d->tm_steps[i].rs_kohm = tm->steps[i].gas_kohm;
+            d->tm_steps[i].ok = tm->steps[i].gas_valid && tm->steps[i].heat_stable;
+        }
+    } else {
+        d->tm_step_count = 0;
+    }
     d->age_ms = 0;
     d->sample_count++;
     s_sensor_cache.sample_us = sample->timestamp_us;
@@ -279,20 +376,57 @@ size_t services_format_sensor_json(char *buf, size_t len)
         strcpy(scd_humi, "null");
     }
 
+    char tm_buf[360];
+    if (d.valid && d.tm_step_count > 1 && d.tm_step_count <= SENSOR_TM_MAX_STEPS) {
+        size_t pos = 0;
+        tm_buf[pos++] = '[';
+        for (uint8_t i = 0; i < d.tm_step_count; ++i) {
+            char rs_s[20];
+            if (isfinite(d.tm_steps[i].rs_kohm)) {
+                snprintf(rs_s, sizeof(rs_s), "%.2f", d.tm_steps[i].rs_kohm);
+            } else {
+                strcpy(rs_s, "null");
+            }
+            int n = snprintf(tm_buf + pos, sizeof(tm_buf) - pos,
+                             "%s{\"t\":%u,\"d\":%u,\"rs\":%s,\"ok\":%u}",
+                             i > 0 ? "," : "",
+                             (unsigned)d.tm_steps[i].temp_c,
+                             (unsigned)d.tm_steps[i].dur_ms,
+                             rs_s,
+                             d.tm_steps[i].ok ? 1U : 0U);
+            if (n < 0 || pos + (size_t)n >= sizeof(tm_buf) - 2) {
+                strcpy(tm_buf, "null");
+                pos = 0;
+                break;
+            }
+            pos += (size_t)n;
+        }
+        if (pos > 0) {
+            tm_buf[pos++] = ']';
+            tm_buf[pos] = '\0';
+        }
+    } else {
+        strcpy(tm_buf, "null");
+    }
+
+    const char *profile_name = sensor_heater_profile_name(d.heater_profile);
+
     int written = snprintf(
         buf, len,
         "{\"type\":\"sensor\",\"ms\":%lld,\"temp_c\":%s,\"humidity_pct\":%s,"
         "\"pressure_hpa\":%s,\"gas_kohm\":%s,\"valid\":%s,\"gas_valid\":%s,"
         "\"heat_stable\":%s,\"present\":%s,\"chip_id\":%u,\"variant_id\":%u,\"sample\":%lu,"
         "\"co2_ppm\":%s,\"scd41_temp_c\":%s,\"scd41_humi_pct\":%s,"
-        "\"scd41_present\":%s,\"scd41_valid\":%s}",
+        "\"scd41_present\":%s,\"scd41_valid\":%s,"
+        "\"heater_profile\":\"%s\",\"tm_steps\":%s}",
         (long long)(esp_timer_get_time() / 1000), temp, humi, press, rs,
         d.valid ? "true" : "false", d.gas_valid ? "true" : "false",
         d.heat_stable ? "true" : "false", d.present ? "true" : "false",
         (unsigned)d.chip_id, (unsigned)d.variant_id, (unsigned long)d.sample_count,
         co2, scd_temp, scd_humi,
         aux.scd41.present ? "true" : "false",
-        (aux.scd41.present && aux.scd41.valid) ? "true" : "false");
+        (aux.scd41.present && aux.scd41.valid) ? "true" : "false",
+        profile_name, tm_buf);
 
     if (written < 0) {
         buf[0] = '\0';
@@ -303,7 +437,7 @@ size_t services_format_sensor_json(char *buf, size_t len)
 
 static void serial_debug_publish_sample(void)
 {
-    char json[448];
+    static char json[960];
     if (services_format_sensor_json(json, sizeof(json)) > 0) {
         ESP_LOGI(TAG, "OLF_JSON %s", json);
     }
@@ -341,25 +475,43 @@ static void sensor_task(void *arg)
             }
         }
 
-        bme690_sample_t sample;
-        memset(&sample, 0, sizeof(sample));
-        err = bme690_read_gas(&sample,
-                              BME690_DEFAULT_HEATER_TEMP_C,
-                              BME690_DEFAULT_HEATER_DURATION_MS);
+        const uint8_t profile_id = sensor_heater_profile();
+        const heater_profile_desc_t *prof = heater_profile_desc(profile_id);
+
+        bme690_tm_sample_t tm_sample;
+        memset(&tm_sample, 0, sizeof(tm_sample));
+        err = bme690_read_profile(prof->steps, prof->step_count, prof->primary_step, &tm_sample);
         if (err == ESP_OK) {
-            sensor_cache_store(&sample);
+            sensor_cache_store_tm(profile_id, &tm_sample);
             good_samples++;
             serial_debug_publish_sample();
             if (good_samples == 1 || (good_samples % 10U) == 0U) {
-                ESP_LOGI(TAG, "BME690 #%lu: %.2f°C %.2f%% %.2f hPa Rs=%.1f kΩ %s",
-                         (unsigned long)good_samples,
-                         sample.temperature_c, sample.humidity_pct,
-                         sample.pressure_hpa,
-                         isfinite(sample.gas_resistance_ohm)
-                             ? sample.gas_resistance_ohm / 1000.0f : NAN,
-                         sample.gas_valid
-                             ? (sample.heat_stable ? "gas-valid/heat-stable" : "gas-valid/heat-warming")
-                             : "gas-invalid");
+                const bme690_sample_t *env = &tm_sample.env;
+                if (tm_sample.step_count > 1) {
+                    char vec[128] = {0};
+                    size_t pos = 0;
+                    for (uint8_t i = 0; i < tm_sample.step_count; ++i) {
+                        int n = snprintf(vec + pos, sizeof(vec) - pos, "%s%uC=%.1f",
+                                         i > 0 ? " " : "",
+                                         (unsigned)tm_sample.steps[i].temp_c,
+                                         tm_sample.steps[i].gas_kohm);
+                        if (n < 0 || pos + (size_t)n >= sizeof(vec)) break;
+                        pos += (size_t)n;
+                    }
+                    ESP_LOGI(TAG, "BME690 #%lu [%s]: %.2f°C %.2f%% %.2f hPa TM[%s] kΩ (%s)",
+                             (unsigned long)good_samples, prof->name,
+                             env->temperature_c, env->humidity_pct, env->pressure_hpa,
+                             vec, env->heat_stable ? "all-stable" : "warming");
+                } else {
+                    ESP_LOGI(TAG, "BME690 #%lu [%s]: %.2f°C %.2f%% %.2f hPa Rs=%.1f kΩ %s",
+                             (unsigned long)good_samples, prof->name,
+                             env->temperature_c, env->humidity_pct, env->pressure_hpa,
+                             isfinite(env->gas_resistance_ohm)
+                                 ? env->gas_resistance_ohm / 1000.0f : NAN,
+                             env->gas_valid
+                                 ? (env->heat_stable ? "gas-valid/heat-stable" : "gas-valid/heat-warming")
+                                 : "gas-invalid");
+                }
             }
         } else {
             sensor_cache_mark_failed(true);
@@ -368,11 +520,11 @@ static void sensor_task(void *arg)
                      bme690_status_text(bme690_last_status()));
         }
 
-        /* 补偿单次 forced 测量耗时，让采样周期稳定接近 1000 ms。 */
+        /* 补偿本周期多步测量耗时，保留自然冷却间隙并维持策略额定采样周期。 */
         const int64_t elapsed_ms = (esp_timer_get_time() - cycle_start_us) / 1000;
-        int32_t wait_ms = BME690_SAMPLE_PERIOD_MS - (int32_t)elapsed_ms;
-        if (wait_ms < 50) {
-            wait_ms = 50;
+        int32_t wait_ms = (int32_t)prof->period_ms - (int32_t)elapsed_ms;
+        if (wait_ms < 80) {
+            wait_ms = 80;
         }
         vTaskDelay(pdMS_TO_TICKS(wait_ms));
     }
@@ -545,6 +697,89 @@ const char *sensor_status_text(void)
         return "BME690 读取失败";
     }
     return d.gas_valid ? "BME690 正常" : "BME690 温湿度正常/Rs无效";
+}
+
+uint8_t sensor_heater_profile(void)
+{
+    uint8_t id = settings_get()->heater_profile;
+    return id < HEATER_PROFILE_COUNT ? id : HEATER_PROFILE_TM_4STEP;
+}
+
+const char *sensor_heater_profile_name(uint8_t profile_id)
+{
+    return heater_profile_desc(profile_id)->name;
+}
+
+bool sensor_set_heater_profile(uint8_t profile_id)
+{
+    if (profile_id >= HEATER_PROFILE_COUNT) {
+        return false;
+    }
+    app_settings_t *s = settings_get();
+    if (s->heater_profile != profile_id) {
+        s->heater_profile = profile_id;
+        settings_save();
+        ESP_LOGI(TAG, "切换 BME690 加热策略: %s", sensor_heater_profile_name(profile_id));
+    }
+    return true;
+}
+
+bool sensor_set_heater_profile_by_name(const char *name)
+{
+    if (name == NULL || name[0] == '\0') {
+        return false;
+    }
+    if (strcmp(name, "tm_4step_200_260_320_380") == 0 ||
+        strcmp(name, "tm4") == 0 || strcmp(name, "tm_4step") == 0) {
+        return sensor_set_heater_profile(HEATER_PROFILE_TM_4STEP);
+    }
+    if (strcmp(name, "tm_6step_180_220_260_300_340_380") == 0 ||
+        strcmp(name, "tm6") == 0 || strcmp(name, "tm_6step") == 0) {
+        return sensor_set_heater_profile(HEATER_PROFILE_TM_6STEP);
+    }
+    if (strcmp(name, "fixed_300c_100ms") == 0 ||
+        strcmp(name, "fixed") == 0 || strcmp(name, "single") == 0) {
+        return sensor_set_heater_profile(HEATER_PROFILE_FIXED_300);
+    }
+    return false;
+}
+
+size_t services_format_heater_json(char *buf, size_t len)
+{
+    if (buf == NULL || len == 0) {
+        return 0;
+    }
+    const uint8_t id = sensor_heater_profile();
+    const heater_profile_desc_t *prof = heater_profile_desc(id);
+
+    char steps_buf[256];
+    size_t pos = 0;
+    steps_buf[pos++] = '[';
+    for (uint8_t i = 0; i < prof->step_count; ++i) {
+        int n = snprintf(steps_buf + pos, sizeof(steps_buf) - pos,
+                         "%s{\"t\":%u,\"d\":%u}",
+                         i > 0 ? "," : "",
+                         (unsigned)prof->steps[i].temp_c,
+                         (unsigned)prof->steps[i].dur_ms);
+        if (n < 0 || pos + (size_t)n >= sizeof(steps_buf) - 2) {
+            break;
+        }
+        pos += (size_t)n;
+    }
+    steps_buf[pos++] = ']';
+    steps_buf[pos] = '\0';
+
+    int written = snprintf(
+        buf, len,
+        "{\"type\":\"heater\",\"profile\":\"%s\",\"period_ms\":%lu,"
+        "\"primary_step\":%u,\"steps\":%s}",
+        prof->name, (unsigned long)prof->period_ms,
+        (unsigned)prof->primary_step, steps_buf);
+    if (written < 0) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)written >= len ? (len - 1) : (size_t)written;
 }
 
 void aux_gas_get(aux_gas_data_t *out)

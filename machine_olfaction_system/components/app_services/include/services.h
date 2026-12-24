@@ -20,6 +20,14 @@ extern "C" {
 #endif
 
 #define HISTORY_MAX_RECORDS 20
+#define SENSOR_TM_MAX_STEPS 10
+
+typedef struct {
+    uint16_t temp_c;  /* 该温阶目标温度 (°C) */
+    uint16_t dur_ms;  /* 该温阶加热时长 (ms) */
+    float rs_kohm;    /* 该温阶阻值 (kΩ)，无效为 NAN */
+    bool ok;          /* gas_valid && heat_stable */
+} sensor_tm_step_t;
 
 typedef struct {
     uint32_t sequence;
@@ -48,6 +56,9 @@ typedef struct {
     bool heat_stable;     /* 加热已稳定；false 表示预热首帧 */
     uint8_t chip_id;      /* 0x61 */
     uint8_t variant_id;   /* BME690 = 0x02 */
+    uint8_t heater_profile; /* heater_profile_id_t */
+    uint8_t tm_step_count;  /* >1 表示多步温度调制，0/1 表示单点 */
+    sensor_tm_step_t tm_steps[SENSOR_TM_MAX_STEPS];
     uint32_t sample_count;
     uint32_t age_ms;      /* 距最近一次成功采样 */
 } sensor_data_t;
@@ -57,6 +68,13 @@ void services_update(void);
 
 void sensor_get(sensor_data_t *out);
 const char *sensor_status_text(void);
+
+/** 加热调制策略查询与在线切换（立即持久化到 NVS，下一采样周期生效）。 */
+uint8_t sensor_heater_profile(void);
+bool sensor_set_heater_profile(uint8_t profile_id);
+bool sensor_set_heater_profile_by_name(const char *name);
+const char *sensor_heater_profile_name(uint8_t profile_id);
+size_t services_format_heater_json(char *buf, size_t len);
 
 typedef struct {
     scd41_data_t scd41;

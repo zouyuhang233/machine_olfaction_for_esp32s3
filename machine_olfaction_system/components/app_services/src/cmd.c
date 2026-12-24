@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "i2c_bus.h"
 #include "scd41.h"
+#include "services.h"
 #include "wifi_station.h"
 
 static const char *TAG = "cmd";
@@ -175,6 +176,14 @@ static void handle_relay_status(void)
     send_raw_line(buf);
 }
 
+static void handle_heater_status(void)
+{
+    char buf[384];
+    if (services_format_heater_json(buf, sizeof(buf)) > 0) {
+        send_raw_line(buf);
+    }
+}
+
 static void on_wifi_status_changed(void)
 {
     cloud_relay_on_wifi_changed();
@@ -242,6 +251,13 @@ static void handle_line(const char *line)
         const esp_err_t err = cloud_relay_set_config(token, host, port, path);
         reply_ack(err == ESP_OK, "relay_set", err == ESP_OK ? "saved" : esp_err_to_name(err));
         handle_relay_status();
+    } else if (cmd != NULL && strcmp(cmd, "heater_get") == 0) {
+        handle_heater_status();
+    } else if (cmd != NULL && strcmp(cmd, "heater_set") == 0) {
+        const char *profile = json_str(root, "profile");
+        const bool ok = sensor_set_heater_profile_by_name(profile);
+        reply_ack(ok, "heater_set", ok ? sensor_heater_profile_name(sensor_heater_profile()) : "invalid_profile");
+        handle_heater_status();
     } else {
         reply_ack(false, cmd ? cmd : "", "unsupported_cmd");
     }

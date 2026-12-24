@@ -148,27 +148,43 @@ static void ble_send_line(const char *line)
 static void ble_send_hello(void)
 {
     const esp_app_desc_t *app = esp_app_get_description();
-    char line[192];
+    char line[256];
     snprintf(line, sizeof(line),
-             "{\"type\":\"hello\",\"device\":\"%s\",\"fw\":\"%s\",\"interval_ms\":1000}\n",
-             BLE_DEBUG_DEVICE_NAME, app ? app->version : "unknown");
+             "{\"type\":\"hello\",\"device\":\"%s\",\"fw\":\"%s\",\"interval_ms\":1000,\"heater_profile\":\"%s\"}\n",
+             BLE_DEBUG_DEVICE_NAME, app ? app->version : "unknown",
+             sensor_heater_profile_name(sensor_heater_profile()));
     ble_send_line(line);
 }
 
 static void ble_debug_data_task(void *arg)
 {
     (void)arg;
+    static char line[960];
+    uint32_t last_sample_count = 0;
+    int64_t last_tx_us = 0;
+
     for (;;) {
         if (s_connected && s_notify_enabled) {
-            char line[460];
-            size_t n = services_format_sensor_json(line, sizeof(line) - 2);
-            if (n > 0) {
-                line[n] = '\n';
-                line[n + 1] = '\0';
-                ble_send_line(line);
+            sensor_data_t d;
+            sensor_get(&d);
+            const int64_t now = esp_timer_get_time();
+            const bool new_frame = (d.sample_count != 0 && d.sample_count != last_sample_count);
+            const bool heartbeat = (last_tx_us == 0 || (now - last_tx_us) >= 2000000LL);
+            if (new_frame || heartbeat) {
+                size_t n = services_format_sensor_json(line, sizeof(line) - 2);
+                if (n > 0) {
+                    line[n] = '\n';
+                    line[n + 1] = '\0';
+                    ble_send_line(line);
+                    last_sample_count = d.sample_count;
+                    last_tx_us = now;
+                }
             }
+            vTaskDelay(pdMS_TO_TICKS(100));
+        } else {
+            last_tx_us = 0;
+            vTaskDelay(pdMS_TO_TICKS(250));
         }
-        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 

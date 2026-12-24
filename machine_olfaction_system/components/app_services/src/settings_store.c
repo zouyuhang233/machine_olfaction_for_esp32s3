@@ -22,6 +22,8 @@ static void set_defaults(void)
     s_settings.brightness = 100;
     s_settings.rotation = 0;
     s_settings.light_theme = false;
+    s_settings.menu_style = MENU_STYLE_CARDS;
+    s_settings.heater_profile = HEATER_PROFILE_TM_4STEP;
     s_settings.fan_auto = true;
     s_settings.fan_speed = 50;
     s_settings.modbus_addr = 1;
@@ -62,6 +64,8 @@ esp_err_t settings_store_init(void)
     if (nvs_get_u8(s_nvs, "bright", &u8) == ESP_OK) s_settings.brightness = u8;
     if (nvs_get_u8(s_nvs, "rotation", &u8) == ESP_OK) s_settings.rotation = u8 & 3;
     if (nvs_get_u8(s_nvs, "light_th", &u8) == ESP_OK) s_settings.light_theme = (u8 != 0);
+    if (nvs_get_u8(s_nvs, "menu_sty", &u8) == ESP_OK) s_settings.menu_style = u8;
+    if (nvs_get_u8(s_nvs, "heat_prof", &u8) == ESP_OK) s_settings.heater_profile = u8;
     if (nvs_get_u8(s_nvs, "fan_auto", &u8) == ESP_OK) s_settings.fan_auto = u8;
     if (nvs_get_u8(s_nvs, "fan_speed", &u8) == ESP_OK) s_settings.fan_speed = u8;
     if (nvs_get_u8(s_nvs, "mb_addr", &u8) == ESP_OK) s_settings.modbus_addr = u8;
@@ -74,6 +78,8 @@ esp_err_t settings_store_init(void)
     if (s_settings.brightness < 10) s_settings.brightness = 10;
     if (s_settings.brightness > 100) s_settings.brightness = 100;
     if (s_settings.fan_speed > 100) s_settings.fan_speed = 100;
+    if (s_settings.menu_style >= MENU_STYLE_COUNT) s_settings.menu_style = MENU_STYLE_CARDS;
+    if (s_settings.heater_profile >= HEATER_PROFILE_COUNT) s_settings.heater_profile = HEATER_PROFILE_TM_4STEP;
     s_settings.rotation &= 3;
     if (migrate_rotation) s_settings.rotation = 0;
     if (s_settings.modbus_addr < 1) s_settings.modbus_addr = 1;
@@ -104,6 +110,8 @@ esp_err_t settings_save(void)
     err |= nvs_set_u8(s_nvs, "bright", s_settings.brightness);
     err |= nvs_set_u8(s_nvs, "rotation", s_settings.rotation);
     err |= nvs_set_u8(s_nvs, "light_th", s_settings.light_theme ? 1 : 0);
+    err |= nvs_set_u8(s_nvs, "menu_sty", s_settings.menu_style);
+    err |= nvs_set_u8(s_nvs, "heat_prof", s_settings.heater_profile);
     err |= nvs_set_u8(s_nvs, "fan_auto", s_settings.fan_auto);
     err |= nvs_set_u8(s_nvs, "fan_speed", s_settings.fan_speed);
     err |= nvs_set_u8(s_nvs, "disp_ver", 4);

@@ -1,10 +1,15 @@
 file(GLOB_RECURSE AIDOGUI_SOURCES "${CMAKE_CURRENT_LIST_DIR}/*.c")
-list(APPEND AIDOGUI_SOURCES "${CMAKE_CURRENT_LIST_DIR}/galaxy_effect.c")
 list(APPEND AIDOGUI_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/galaxy_effect.c"
+    "${CMAKE_CURRENT_LIST_DIR}/menu_views.c"
     "${CMAKE_CURRENT_LIST_DIR}/fonts/ui_font_fan_cn_14.c"
     "${CMAKE_CURRENT_LIST_DIR}/fonts/ui_font_fan_cn_16.c"
     "${CMAKE_CURRENT_LIST_DIR}/fonts/ui_font_fan_cn_20.c"
+    "${CMAKE_CURRENT_LIST_DIR}/fonts/ui_font_menu_cn_12.c"
+    "${CMAKE_CURRENT_LIST_DIR}/fonts/ui_font_menu_cn_14.c"
+    "${CMAKE_CURRENT_LIST_DIR}/fonts/ui_font_menu_cn_16.c"
 )
+list(REMOVE_DUPLICATES AIDOGUI_SOURCES)
 list(REMOVE_ITEM AIDOGUI_SOURCES "${CMAKE_CURRENT_LIST_DIR}/app_ui.c")
 
 idf_component_register(

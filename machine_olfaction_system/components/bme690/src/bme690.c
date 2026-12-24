@@ -140,9 +140,11 @@ static esp_err_t bme690_init_locked(void)
 
     s_conf.filter = BME69X_FILTER_OFF;
     s_conf.odr = BME69X_ODR_NONE;
-    s_conf.os_hum = BME69X_OS_16X;
-    s_conf.os_pres = BME69X_OS_16X;
-    s_conf.os_temp = BME69X_OS_16X;
+    /* Bosch 气体扫频推荐过采样：TPH 耗时约 20 ms（原 16x 约 100 ms），
+     * 既保证 0.01°C/0.01%RH 精度，又能在一秒周期内完成多步温度调制并留足冷却间隙。 */
+    s_conf.os_hum = BME69X_OS_2X;
+    s_conf.os_pres = BME69X_OS_4X;
+    s_conf.os_temp = BME69X_OS_2X;
     rslt = bme69x_set_conf(&s_conf, &s_dev);
     bme690_store_status(rslt);
     if (rslt != BME69X_OK) {
@@ -151,7 +153,7 @@ static esp_err_t bme690_init_locked(void)
     }
 
     s_ready = true;
-    ESP_LOGI(TAG, "初始化完成: 16x T/P/H，forced 模式，校准参数已加载");
+    ESP_LOGI(TAG, "初始化完成: 2xT/4xP/2xH，forced 单点/多步温度调制就绪，校准参数已加载");
     return ESP_OK;
 }
 
@@ -227,10 +229,17 @@ static esp_err_t bme690_measure_locked(bool enable_heater,
 
     struct bme69x_data data;
     uint8_t n_fields = 0;
-    memset(&data, 0, sizeof(data));
-    rslt = bme69x_get_data(BME69X_FORCED_MODE, &data, &n_fields, &s_dev);
-    bme690_store_status(rslt);
-    if (rslt != BME69X_OK || n_fields == 0) {
+    for (int retry = 0; retry < 4; ++retry) {
+        memset(&data, 0, sizeof(data));
+        rslt = bme69x_get_data(BME69X_FORCED_MODE, &data, &n_fields, &s_dev);
+        bme690_store_status(rslt);
+        if (rslt == BME69X_OK && n_fields > 0) {
+            break;
+        }
+        if (rslt == BME69X_W_NO_NEW_DATA && retry < 3) {
+            bme690_delay_us(5000U, NULL);
+            continue;
+        }
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -254,6 +263,14 @@ static esp_err_t bme690_measure_locked(bool enable_heater,
     out->gas_resistance_ohm = out->gas_valid ? (float)data.gas_resistance : NAN;
     out->measurement_us = wait_us;
     out->timestamp_us = esp_timer_get_time();
+
+    /* 动态同步环境温度到 Bosch 加热器补偿模型，确保冰箱 4°C 与室温下控温准确。 */
+    if (!enable_heater && isfinite(out->temperature_c)) {
+        int amb = (int)lroundf(out->temperature_c);
+        if (amb < -10) amb = -10;
+        if (amb > 60) amb = 60;
+        s_dev.amb_temp = (int8_t)amb;
+    }
     return ESP_OK;
 }
 
@@ -287,11 +304,94 @@ esp_err_t bme690_read_gas(bme690_sample_t *out,
                           uint16_t heater_temp_c,
                           uint16_t heater_duration_ms)
 {
-    if (heater_temp_c < 200 || heater_temp_c > 400 ||
+    if (heater_temp_c < 150 || heater_temp_c > 400 ||
         heater_duration_ms == 0 || heater_duration_ms > 1000) {
         return ESP_ERR_INVALID_ARG;
     }
     return bme690_measure(true, heater_temp_c, heater_duration_ms, out);
+}
+
+esp_err_t bme690_read_profile(const bme690_heater_step_t *steps,
+                              size_t step_count,
+                              size_t primary_step,
+                              bme690_tm_sample_t *out)
+{
+    if (steps == NULL || out == NULL || step_count == 0 || step_count > BME690_TM_MAX_STEPS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (primary_step >= step_count) {
+        primary_step = step_count - 1;
+    }
+    for (size_t i = 0; i < step_count; ++i) {
+        if (steps[i].temp_c < 150 || steps[i].temp_c > 400 ||
+            steps[i].dur_ms == 0 || steps[i].dur_ms > 1000) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (!s_ready || s_api_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_api_lock, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->step_count = (uint8_t)step_count;
+    out->primary_step = (uint8_t)primary_step;
+    out->all_heat_stable = true;
+
+    uint32_t total_us = 0;
+    esp_err_t err = ESP_OK;
+    for (size_t i = 0; i < step_count; ++i) {
+        bme690_sample_t s;
+        memset(&s, 0, sizeof(s));
+        err = bme690_measure_locked(true, steps[i].temp_c, steps[i].dur_ms, &s);
+        if (err != ESP_OK) {
+            break;
+        }
+        total_us += s.measurement_us;
+
+        /* 首步在休眠冷却后最先采样，温湿压受加热丝自热影响最小，用作本帧环境基准并更新 amb_temp。 */
+        if (i == 0) {
+            out->env = s;
+            if (isfinite(s.temperature_c)) {
+                int amb = (int)lroundf(s.temperature_c);
+                if (amb < -10) amb = -10;
+                if (amb > 60) amb = 60;
+                s_dev.amb_temp = (int8_t)amb;
+            }
+        }
+
+        bme690_tm_point_t *pt = &out->steps[i];
+        pt->temp_c = steps[i].temp_c;
+        pt->dur_ms = steps[i].dur_ms;
+        pt->gas_valid = s.gas_valid;
+        pt->heat_stable = s.heat_stable;
+        pt->gas_kohm = (s.gas_valid && isfinite(s.gas_resistance_ohm))
+                           ? (s.gas_resistance_ohm / 1000.0f)
+                           : NAN;
+        if (!s.gas_valid || !s.heat_stable) {
+            out->all_heat_stable = false;
+        }
+
+        if (i == primary_step) {
+            out->env.gas_valid = s.gas_valid;
+            out->env.heat_stable = s.heat_stable;
+            out->env.gas_resistance_ohm = s.gas_resistance_ohm;
+        }
+        out->env.timestamp_us = s.timestamp_us;
+    }
+
+    if (err == ESP_OK) {
+        out->env.measurement_us = total_us;
+        /* 多步模式下要求所有温阶均稳定，才把本帧整体标记为 heat_stable，保证指纹矢量严格有效。 */
+        if (step_count > 1) {
+            out->env.heat_stable = out->all_heat_stable;
+        }
+    }
+
+    xSemaphoreGive(s_api_lock);
+    return err;
 }
 
 uint8_t bme690_chip_id(void)

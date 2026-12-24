@@ -38,6 +38,9 @@ LV_FONT_DECLARE(ui_font_prompt_cn_20);
 LV_FONT_DECLARE(ui_font_fan_cn_14);
 LV_FONT_DECLARE(ui_font_fan_cn_16);
 LV_FONT_DECLARE(ui_font_fan_cn_20);
+LV_FONT_DECLARE(ui_font_menu_cn_12);
+LV_FONT_DECLARE(ui_font_menu_cn_14);
+LV_FONT_DECLARE(ui_font_menu_cn_16);
 LV_FONT_DECLARE(ui_font_status_badge_9);
 LV_FONT_DECLARE(ui_font_history_24);
 

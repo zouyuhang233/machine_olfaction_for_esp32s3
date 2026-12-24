@@ -12,20 +12,22 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "lcd.h"
+#include "cloud_relay.h"
 #include "services.h"
 #include "settings_store.h"
 #include "ui.h"
 #include "galaxy_effect.h"
+#include "menu_views.h"
 
 
 static const char *TAG = "app_ui";
 
 #define UI_WIDTH 240
 #define UI_HEIGHT 240
-#define FOCUS_ANIM_MS 120
-/* 必须大于所有切屏动画时长（220/240 ms），否则动画没结束按键就被排队，
- * 连续快速进出页面时容易把输入状态机拖死。 */
-#define SCREEN_LOCK_MS 260
+#define FOCUS_ANIM_MS 165
+#define FOCUS_FADE_MS 140
+/* 略大于切屏动画时长（180/210 ms），避免快速连按导致动画排队卡顿。 */
+#define SCREEN_LOCK_MS 220
 
 typedef enum {
     SCR_NONE = 0,
@@ -95,6 +97,9 @@ static bool s_fan_speed_dirty;
 static lv_obj_t *s_toast;
 static lv_timer_t *s_toast_timer;
 static lv_timer_t *s_measure_timer;
+static uint32_t s_measure_start_ms;
+static uint32_t s_measure_duration_ms = 3200U;
+static char s_measure_origin[16] = "device";
 
 static confirm_mode_t s_confirm_mode;
 static int s_confirm_choice;
@@ -105,15 +110,24 @@ static lv_obj_t *s_confirm_labels[2];
 static lv_timer_t *s_input_timer;
 static lv_timer_t *s_value_timer;
 
+#define MONITOR_POINTS 32
 static lv_obj_t *s_monitor_root;
 static lv_obj_t *s_monitor_stage;
 static lv_obj_t *s_monitor_chart;
 static lv_chart_series_t *s_monitor_rs_series;
+static lv_obj_t *s_monitor_legend;
 static lv_obj_t *s_monitor_values1;
 static lv_obj_t *s_monitor_values2;
 static lv_obj_t *s_monitor_values3;
 static lv_obj_t *s_monitor_axis_top;
+static lv_obj_t *s_monitor_axis_bottom;
+static lv_obj_t *s_monitor_axis_unit;
+static int s_monitor_axis_min = 0;
 static int s_monitor_axis_max = 100;
+static int s_monitor_channel = 0; /* 0 = 气阻 Rs(kΩ), 1 = CO2(ppm) */
+static int32_t s_monitor_hist_rs[MONITOR_POINTS];
+static int32_t s_monitor_hist_co2[MONITOR_POINTS];
+static int s_monitor_hist_len = 0;
 static uint32_t s_monitor_last_sample_count;
 static bool s_monitor_has_sample;
 static lv_obj_t *s_monitor_status_wifi;
@@ -136,12 +150,10 @@ static lv_obj_t *s_fan_speed_row;
 static lv_obj_t *s_fan_speed_label;
 static lv_obj_t *s_fan_speed_value;
 
-static lv_obj_t *s_menu_scroll_dark;
-static lv_obj_t *s_menu_scroll_light;
-static lv_obj_t *s_history_button_dark;
-static lv_obj_t *s_history_button_light;
-static lv_obj_t *s_fan_button_dark;
-static lv_obj_t *s_fan_button_light;
+static lv_obj_t *s_display_menu_row_dark;
+static lv_obj_t *s_display_menu_val_dark;
+static lv_obj_t *s_display_menu_row_light;
+static lv_obj_t *s_display_menu_val_light;
 static lv_obj_t *s_history_overlay;
 static lv_obj_t *s_history_counter;
 static lv_obj_t *s_history_detail;
@@ -178,12 +190,16 @@ static void _app_ui_object_deleted(lv_event_t *e)
         s_history_detail = NULL;
         return;
     }
-    if (obj == s_menu_scroll_dark) { s_menu_scroll_dark = NULL; return; }
-    if (obj == s_menu_scroll_light) { s_menu_scroll_light = NULL; return; }
-    if (obj == s_history_button_dark) { s_history_button_dark = NULL; return; }
-    if (obj == s_history_button_light) { s_history_button_light = NULL; return; }
-    if (obj == s_fan_button_dark) { s_fan_button_dark = NULL; return; }
-    if (obj == s_fan_button_light) { s_fan_button_light = NULL; return; }
+    if (obj == s_display_menu_row_dark) {
+        s_display_menu_row_dark = NULL;
+        s_display_menu_val_dark = NULL;
+        return;
+    }
+    if (obj == s_display_menu_row_light) {
+        s_display_menu_row_light = NULL;
+        s_display_menu_val_light = NULL;
+        return;
+    }
 }
 
 static void bind_delete_guard(lv_obj_t *obj)
@@ -206,13 +222,17 @@ static void set_label_text(lv_obj_t *obj, const char *text)
 static void set_switch_checked(lv_obj_t *obj, bool checked)
 {
     if (!object_ok(obj)) return;
+    bool cur = lv_obj_has_state(obj, LV_STATE_CHECKED);
+    if (cur == checked) return;
     if (checked) lv_obj_add_state(obj, LV_STATE_CHECKED);
     else lv_obj_remove_state(obj, LV_STATE_CHECKED);
 }
 
 static void set_slider_value(lv_obj_t *obj, int32_t value)
 {
-    if (object_ok(obj)) lv_slider_set_value(obj, value, LV_ANIM_OFF);
+    if (!object_ok(obj)) return;
+    if (lv_slider_get_value(obj) == value) return;
+    lv_slider_set_value(obj, value, LV_ANIM_OFF);
 }
 
 static bool screen_uses_light(ui_screen_id_t id)
@@ -286,7 +306,7 @@ static int focus_count_for(ui_screen_id_t id)
         return 1;
     case SCR_MENU_DARK:
     case SCR_MENU_LIGHT:
-        return 8;
+        return MENU_ITEM_COUNT;
     case SCR_NETWORK_DARK:
     case SCR_NETWORK_LIGHT:
     case SCR_BLE_DARK:
@@ -297,7 +317,7 @@ static int focus_count_for(ui_screen_id_t id)
         return 3;
     case SCR_DISPLAY_DARK:
     case SCR_DISPLAY_LIGHT:
-        return 4;
+        return 5;
     case SCR_SYSTEM_DARK:
     case SCR_SYSTEM_LIGHT:
         return 3;
@@ -314,168 +334,52 @@ static int default_focus_for(ui_screen_id_t id)
     return 0;
 }
 
-static lv_obj_t *menu_scroll_ensure(ui_screen_id_t id)
+static lv_obj_t *display_menu_style_row_ensure(bool light)
 {
-    bool light = id == SCR_MENU_LIGHT;
-    lv_obj_t **slot = light ? &s_menu_scroll_light : &s_menu_scroll_dark;
-    lv_obj_t *stage = light ? aidogui_ui.menulight.MenuLightStage : aidogui_ui.menu.MenuStage;
+    lv_obj_t **row_slot = light ? &s_display_menu_row_light : &s_display_menu_row_dark;
+    lv_obj_t **val_slot = light ? &s_display_menu_val_light : &s_display_menu_val_dark;
+    lv_obj_t *stage = light ? aidogui_ui.displaylight.PageStage : aidogui_ui.displaydark.PageStage;
     if (!object_ok(stage)) return NULL;
 
-    lv_obj_t *container = *slot;
-    if (object_ok(container) && lv_obj_get_parent(container) != stage) {
-        *slot = NULL;
-        container = NULL;
+    if (object_ok(*row_slot) && lv_obj_get_parent(*row_slot) == stage) {
+        return *row_slot;
     }
-    if (!object_ok(container)) {
-        container = lv_obj_create(stage);
-        lv_obj_remove_style_all(container);
-        lv_obj_set_size(container, 216, 200);
-        lv_obj_set_pos(container, 12, 34);
-        lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(container, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_scroll_dir(container, LV_DIR_VER);
-        lv_obj_set_scrollbar_mode(container, LV_SCROLLBAR_MODE_ACTIVE);
-        lv_obj_set_style_bg_opa(container, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(container, 0, 0);
-        lv_obj_set_style_pad_all(container, 0, 0);
-        lv_obj_set_style_pad_row(container, 0, 0);
-        lv_obj_set_style_pad_column(container, 0, 0);
-        lv_obj_set_style_width(container, 4, LV_PART_SCROLLBAR);
-        lv_obj_set_style_bg_color(container, light ? lv_color_hex(0x6A8C84) : lv_color_hex(0x22D3EE), LV_PART_SCROLLBAR);
-        lv_obj_set_style_bg_opa(container, 120, LV_PART_SCROLLBAR);
-        lv_obj_set_style_radius(container, 2, LV_PART_SCROLLBAR);
-        *slot = container;
-        bind_delete_guard(container);
-    }
+    *row_slot = NULL;
+    *val_slot = NULL;
 
-    lv_obj_t *cards[6];
-    if (light) {
-        cards[0] = aidogui_ui.menulight.LightSensor;
-        cards[1] = aidogui_ui.menulight.LightNetwork;
-        cards[2] = aidogui_ui.menulight.LightBle;
-        cards[3] = aidogui_ui.menulight.LightAudio;
-        cards[4] = aidogui_ui.menulight.LightDisplay;
-        cards[5] = aidogui_ui.menulight.LightSystem;
-    } else {
-        cards[0] = aidogui_ui.menu.MenuSensor;
-        cards[1] = aidogui_ui.menu.MenuNetwork;
-        cards[2] = aidogui_ui.menu.MenuBle;
-        cards[3] = aidogui_ui.menu.MenuAudio;
-        cards[4] = aidogui_ui.menu.MenuDisplay;
-        cards[5] = aidogui_ui.menu.MenuSystem;
-    }
-    for (int i = 0; i < 6; i++) {
-        if (!object_ok(cards[i])) continue;
-        if (lv_obj_get_parent(cards[i]) != container) lv_obj_set_parent(cards[i], container);
-        lv_obj_set_pos(cards[i], 4 + (i % 3) * 72, 8 + (i / 3) * 76);
-    }
-    /* 系统卡片移到第三行最左，历史卡片放它右侧；风扇升到第二行最右。 */
-    if (object_ok(cards[5])) lv_obj_set_pos(cards[5], 4, 160);
-    return container;
-}
+    lv_obj_t *row = lv_obj_create(stage);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, 208, 32);
+    lv_obj_set_pos(row, 16, 79);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(row, light ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x081217), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(row, 10, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, light ? lv_color_hex(0xC5D7D3) : lv_color_hex(0x17323A), 0);
 
-static lv_obj_t *menu_history_ensure(ui_screen_id_t id)
-{
-    bool light = id == SCR_MENU_LIGHT;
-    lv_obj_t **slot = light ? &s_history_button_light : &s_history_button_dark;
-    lv_obj_t *parent = menu_scroll_ensure(id);
-    if (!object_ok(parent)) return NULL;
-    if (object_ok(*slot) && lv_obj_get_parent(*slot) == parent) return *slot;
-    *slot = NULL;
+    lv_obj_t *lbl = lv_label_create(row);
+    lv_obj_set_width(lbl, 86);
+    lv_obj_set_height(lbl, 18);
+    lv_obj_set_pos(lbl, 12, 8);
+    lv_label_set_text(lbl, "菜单风格");
+    lv_obj_set_style_text_font(lbl, &ui_font_menu_cn_12, 0);
+    lv_obj_set_style_text_color(lbl, light ? lv_color_hex(0x5B757A) : lv_color_hex(0x71868E), 0);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
 
-    lv_obj_t *button = lv_obj_create(parent);
-    lv_obj_remove_style_all(button);
-    lv_obj_set_size(button, 64, 66);
-    lv_obj_set_pos(button, 76, 160);
-    lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(button, light ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x081217), 0);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(button, 10, 0);
-    lv_obj_set_style_border_width(button, 1, 0);
-    lv_obj_set_style_border_color(button, light ? lv_color_hex(0xB8CCC7) : lv_color_hex(0x17323A), 0);
+    lv_obj_t *val = lv_label_create(row);
+    lv_obj_set_width(val, 96);
+    lv_obj_set_height(val, 20);
+    lv_obj_set_pos(val, 98, 6);
+    lv_label_set_text(val, menu_style_name((menu_style_t)settings_get()->menu_style));
+    lv_obj_set_style_text_font(val, &ui_font_menu_cn_14, 0);
+    lv_obj_set_style_text_color(val, light ? lv_color_hex(0x00798B) : lv_color_hex(0x22D3EE), 0);
+    lv_obj_set_style_text_align(val, LV_TEXT_ALIGN_RIGHT, 0);
 
-    lv_obj_t *icon = lv_label_create(button);
-    lv_obj_set_size(icon, 56, 26);
-    lv_obj_set_pos(icon, 4, 10);
-    lv_label_set_text(icon, "\xEE\xA0\x9C");
-    lv_obj_set_style_text_font(icon, &ui_font_history_24, 0);
-    lv_obj_set_style_text_color(icon, light ? lv_color_hex(0x3F6C72) : lv_color_hex(0x8BEFD2), 0);
-    lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
-
-    lv_obj_t *label = lv_label_create(button);
-    lv_obj_set_size(label, 56, 16);
-    lv_obj_set_pos(label, 4, 40);
-    lv_label_set_text(label, "历史");
-    lv_obj_set_style_text_font(label, &ui_font_prompt_cn_14, 0);
-    lv_obj_set_style_text_color(label, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    *slot = button;
-    bind_delete_guard(button);
-    return button;
-}
-
-static lv_obj_t *menu_fan_ensure(ui_screen_id_t id)
-{
-    bool light = id == SCR_MENU_LIGHT;
-    lv_obj_t **slot = light ? &s_fan_button_light : &s_fan_button_dark;
-    lv_obj_t *parent = menu_scroll_ensure(id);
-    if (!object_ok(parent)) return NULL;
-    if (object_ok(*slot) && lv_obj_get_parent(*slot) == parent) return *slot;
-    *slot = NULL;
-
-    lv_obj_t *button = lv_obj_create(parent);
-    lv_obj_remove_style_all(button);
-    lv_obj_set_size(button, 64, 66);
-    lv_obj_set_pos(button, 148, 84);
-    lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(button, light ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x081217), 0);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(button, 10, 0);
-    lv_obj_set_style_border_width(button, 1, 0);
-    lv_obj_set_style_border_color(button, light ? lv_color_hex(0xB8CCC7) : lv_color_hex(0x17323A), 0);
-
-    lv_obj_t *fan_icon = lv_obj_create(button);
-    lv_obj_remove_style_all(fan_icon);
-    lv_obj_set_size(fan_icon, 26, 26);
-    lv_obj_set_pos(fan_icon, 19, 9);
-    lv_obj_remove_flag(fan_icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-
-    const lv_color_t fan_col = light ? lv_color_hex(0x00798B) : lv_color_hex(0x22D3EE);
-    static const int16_t blade_starts[3] = {15, 135, 255};
-    for (int b = 0; b < 3; ++b) {
-        lv_obj_t *blade = lv_arc_create(fan_icon);
-        lv_obj_set_size(blade, 24, 24);
-        lv_obj_center(blade);
-        lv_obj_remove_flag(blade, LV_OBJ_FLAG_CLICKABLE);
-        lv_arc_set_bg_angles(blade, blade_starts[b], blade_starts[b] + 68);
-        lv_arc_set_value(blade, 0);
-        lv_obj_set_style_bg_opa(blade, LV_OPA_TRANSP, LV_PART_MAIN);
-        lv_obj_set_style_border_width(blade, 0, LV_PART_MAIN);
-        lv_obj_set_style_pad_all(blade, 0, LV_PART_MAIN);
-        lv_obj_set_style_arc_width(blade, 4, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(blade, fan_col, LV_PART_MAIN);
-        lv_obj_set_style_arc_rounded(blade, true, LV_PART_MAIN);
-        lv_obj_set_style_arc_opa(blade, LV_OPA_TRANSP, LV_PART_INDICATOR);
-        lv_obj_remove_style(blade, NULL, LV_PART_KNOB);
-    }
-    lv_obj_t *hub = lv_obj_create(fan_icon);
-    lv_obj_remove_style_all(hub);
-    lv_obj_set_size(hub, 6, 6);
-    lv_obj_center(hub);
-    lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(hub, fan_col, 0);
-    lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
-
-    lv_obj_t *label = lv_label_create(button);
-    lv_obj_set_size(label, 56, 16);
-    lv_obj_set_pos(label, 4, 40);
-    lv_label_set_text(label, "风扇");
-    lv_obj_set_style_text_font(label, &ui_font_fan_cn_14, 0);
-    lv_obj_set_style_text_color(label, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    *slot = button;
-    bind_delete_guard(button);
-    return button;
+    *row_slot = row;
+    *val_slot = val;
+    bind_delete_guard(row);
+    return row;
 }
 
 static lv_obj_t *focus_target_for(ui_screen_id_t id, int index)
@@ -484,29 +388,9 @@ static lv_obj_t *focus_target_for(ui_screen_id_t id, int index)
     case SCR_HOME: return aidogui_ui.screen1.RingConfirm;
     case SCR_RESULT: return aidogui_ui.result.ResultConfirm;
     case SCR_MENU_DARK:
-        switch (index) {
-        case 0: return aidogui_ui.menu.MenuSensor;
-        case 1: return aidogui_ui.menu.MenuNetwork;
-        case 2: return aidogui_ui.menu.MenuBle;
-        case 3: return aidogui_ui.menu.MenuAudio;
-        case 4: return aidogui_ui.menu.MenuDisplay;
-        case 5: return menu_fan_ensure(id);
-        case 6: return aidogui_ui.menu.MenuSystem;
-        case 7: return menu_history_ensure(id);
-        default: return NULL;
-        }
     case SCR_MENU_LIGHT:
-        switch (index) {
-        case 0: return aidogui_ui.menulight.LightSensor;
-        case 1: return aidogui_ui.menulight.LightNetwork;
-        case 2: return aidogui_ui.menulight.LightBle;
-        case 3: return aidogui_ui.menulight.LightAudio;
-        case 4: return aidogui_ui.menulight.LightDisplay;
-        case 5: return menu_fan_ensure(id);
-        case 6: return aidogui_ui.menulight.LightSystem;
-        case 7: return menu_history_ensure(id);
-        default: return NULL;
-        }
+        /* 三种菜单风格均自带原生高亮卡片与光晕边框，不叠加外置焦点环 */
+        return NULL;
     case SCR_FAN:
         return index == 0 ? s_fan_mode_row : s_fan_speed_row;
     case SCR_NETWORK_DARK: return aidogui_ui.networkdark.WifiRow;
@@ -530,17 +414,19 @@ static lv_obj_t *focus_target_for(ui_screen_id_t id, int index)
     case SCR_DISPLAY_DARK:
         switch (index) {
         case 0: return aidogui_ui.displaydark.NightButton;
-        case 1: return aidogui_ui.displaydark.Row100;
-        case 2: return aidogui_ui.displaydark.BacklightSlider;
-        case 3: return aidogui_ui.displaydark.SleepRow;
+        case 1: return display_menu_style_row_ensure(false);
+        case 2: return aidogui_ui.displaydark.Row100;
+        case 3: return aidogui_ui.displaydark.BacklightSlider;
+        case 4: return aidogui_ui.displaydark.SleepRow;
         default: return NULL;
         }
     case SCR_DISPLAY_LIGHT:
         switch (index) {
         case 0: return aidogui_ui.displaylight.DayButton;
-        case 1: return aidogui_ui.displaylight.Row100;
-        case 2: return aidogui_ui.displaylight.BacklightSlider;
-        case 3: return aidogui_ui.displaylight.SleepRow;
+        case 1: return display_menu_style_row_ensure(true);
+        case 2: return aidogui_ui.displaylight.Row100;
+        case 3: return aidogui_ui.displaylight.BacklightSlider;
+        case 4: return aidogui_ui.displaylight.SleepRow;
         default: return NULL;
         }
     case SCR_SYSTEM_DARK:
@@ -615,6 +501,7 @@ static lv_obj_t *screen_stage_for(ui_screen_id_t id)
 
 static void refresh_values_for(ui_screen_id_t id);
 static void navigate_to(ui_screen_id_t target, int animation);
+static bool font_can_render_utf8(const lv_font_t *font, const char *s);
 
 static lv_obj_t *monitor_status_label(lv_obj_t *parent, int x, const char *glyph, lv_color_t color)
 {
@@ -690,34 +577,34 @@ static void monitor_screen_init(void)
     lv_obj_set_style_border_width(panel, 1, 0);
     lv_obj_set_style_border_color(panel, lv_color_hex(0x17323A), 0);
 
-    lv_obj_t *legend = lv_label_create(panel);
-    lv_obj_set_size(legend, 150, 16);
-    lv_obj_set_pos(legend, 8, 3);
-    lv_label_set_text(legend, "阻值大小 (kΩ)");
-    lv_obj_set_style_text_font(legend, &ui_font_prompt_cn_12, 0);
-    lv_obj_set_style_text_color(legend, lv_color_hex(0xFBBF24), 0);
+    s_monitor_legend = lv_label_create(panel);
+    lv_obj_set_size(s_monitor_legend, 196, 16);
+    lv_obj_set_pos(s_monitor_legend, 8, 3);
+    lv_label_set_text(s_monitor_legend, "气阻 Rs (kΩ)  [OK]");
+    lv_obj_set_style_text_font(s_monitor_legend, &ui_font_prompt_cn_12, 0);
+    lv_obj_set_style_text_color(s_monitor_legend, lv_color_hex(0x34D399), 0);
 
     s_monitor_axis_top = lv_label_create(panel);
-    lv_obj_set_size(s_monitor_axis_top, 28, 14);
-    lv_obj_set_pos(s_monitor_axis_top, -2, 19);
+    lv_obj_set_size(s_monitor_axis_top, 30, 14);
+    lv_obj_set_pos(s_monitor_axis_top, -4, 19);
     lv_obj_set_style_text_align(s_monitor_axis_top, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text(s_monitor_axis_top, "100");
     lv_obj_set_style_text_font(s_monitor_axis_top, &ui_font_prompt_cn_12, 0);
     lv_obj_set_style_text_color(s_monitor_axis_top, lv_color_hex(0x607780), 0);
 
-    lv_obj_t *axis_0 = lv_label_create(panel);
-    lv_obj_set_size(axis_0, 22, 14);
-    lv_obj_set_pos(axis_0, 0, 92);
-    lv_obj_set_style_text_align(axis_0, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_label_set_text(axis_0, "0");
-    lv_obj_set_style_text_font(axis_0, &ui_font_prompt_cn_12, 0);
-    lv_obj_set_style_text_color(axis_0, lv_color_hex(0x607780), 0);
+    s_monitor_axis_bottom = lv_label_create(panel);
+    lv_obj_set_size(s_monitor_axis_bottom, 30, 14);
+    lv_obj_set_pos(s_monitor_axis_bottom, -4, 92);
+    lv_obj_set_style_text_align(s_monitor_axis_bottom, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_text(s_monitor_axis_bottom, "0");
+    lv_obj_set_style_text_font(s_monitor_axis_bottom, &ui_font_prompt_cn_12, 0);
+    lv_obj_set_style_text_color(s_monitor_axis_bottom, lv_color_hex(0x607780), 0);
 
-    lv_obj_t *axis_unit = lv_label_create(panel);
-    lv_obj_set_pos(axis_unit, 2, 50);
-    lv_label_set_text(axis_unit, "kΩ");
-    lv_obj_set_style_text_font(axis_unit, &ui_font_prompt_cn_12, 0);
-    lv_obj_set_style_text_color(axis_unit, lv_color_hex(0x607780), 0);
+    s_monitor_axis_unit = lv_label_create(panel);
+    lv_obj_set_pos(s_monitor_axis_unit, 2, 50);
+    lv_label_set_text(s_monitor_axis_unit, "kΩ");
+    lv_obj_set_style_text_font(s_monitor_axis_unit, &ui_font_prompt_cn_12, 0);
+    lv_obj_set_style_text_color(s_monitor_axis_unit, lv_color_hex(0x607780), 0);
 
     lv_obj_t *axis_time = lv_label_create(panel);
     lv_obj_set_size(axis_time, 56, 14);
@@ -755,10 +642,10 @@ static void monitor_screen_init(void)
     lv_obj_set_style_height(s_monitor_chart, 2, LV_PART_INDICATOR);
     lv_obj_set_style_radius(s_monitor_chart, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
     lv_chart_set_type(s_monitor_chart, LV_CHART_TYPE_LINE);
-    lv_chart_set_point_count(s_monitor_chart, 32);
+    lv_chart_set_point_count(s_monitor_chart, MONITOR_POINTS);
     lv_chart_set_div_line_count(s_monitor_chart, 4, 6);
     lv_chart_set_axis_range(s_monitor_chart, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
-    s_monitor_rs_series = lv_chart_add_series(s_monitor_chart, lv_color_hex(0xFBBF24), LV_CHART_AXIS_PRIMARY_Y);
+    s_monitor_rs_series = lv_chart_add_series(s_monitor_chart, lv_color_hex(0x34D399), LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_all_values(s_monitor_chart, s_monitor_rs_series, 0);
 
     s_monitor_values1 = lv_label_create(s_monitor_stage);
@@ -1097,10 +984,10 @@ static void polish_network_labels(lv_obj_t *wifi_label, lv_obj_t *ip_label)
         lv_label_set_long_mode(wifi_label, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(wifi_label, &ui_font_prompt_cn_14, 0);
     }
-    /* IP 最长 255.255.255.255（15 字符），124 px 右对齐才装得下。 */
+    /* IP 最长 255.255.255.255（15 字符），132 px 右对齐确保绝不截断。 */
     if (object_ok(ip_label)) {
-        lv_obj_set_x(ip_label, 72);
-        lv_obj_set_width(ip_label, 124);
+        lv_obj_set_x(ip_label, 64);
+        lv_obj_set_width(ip_label, 132);
         lv_obj_set_style_text_align(ip_label, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_font(ip_label, &ui_font_prompt_cn_14, 0);
     }
@@ -1123,33 +1010,30 @@ static void polish_screen_widgets(ui_screen_id_t id)
         if (object_ok(aidogui_ui.detection.ValResp)) lv_obj_set_style_text_font(aidogui_ui.detection.ValResp, &ui_font_prompt_cn_12, 0);
         break;
     case SCR_SENSOR_DARK:
-        if (object_ok(aidogui_ui.sensordark.MetricVal1)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal1, &ui_font_prompt_cn_16, 0);
-        if (object_ok(aidogui_ui.sensordark.MetricVal2)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal2, &ui_font_prompt_cn_16, 0);
-        if (object_ok(aidogui_ui.sensordark.MetricVal3)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal3, &ui_font_prompt_cn_16, 0);
+        /* 适配三路融合新布局：顶排 3 格紧凑环境条用 12px，主卡气阻用 16px，CO2 与 MQ-137 全宽保留设计器坐标 */
+        if (object_ok(aidogui_ui.sensordark.MetricVal1)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal1, &ui_font_prompt_cn_12, 0);
+        if (object_ok(aidogui_ui.sensordark.MetricVal2)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal2, &ui_font_prompt_cn_12, 0);
+        if (object_ok(aidogui_ui.sensordark.MetricVal3)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal3, &ui_font_prompt_cn_12, 0);
         if (object_ok(aidogui_ui.sensordark.MetricVal4)) lv_obj_set_style_text_font(aidogui_ui.sensordark.MetricVal4, &ui_font_prompt_cn_16, 0);
         if (object_ok(aidogui_ui.sensordark.RespLabel)) {
-            lv_obj_set_width(aidogui_ui.sensordark.RespLabel, 92);
+            lv_obj_set_width(aidogui_ui.sensordark.RespLabel, 216);
             lv_obj_set_style_text_font(aidogui_ui.sensordark.RespLabel, &ui_font_prompt_cn_12, 0);
-            lv_obj_set_style_text_color(aidogui_ui.sensordark.RespLabel, lv_color_hex(0x9BC4CD), 0);
         }
-        if (object_ok(aidogui_ui.sensordark.RespBar)) {
-            lv_obj_set_x(aidogui_ui.sensordark.RespBar, 110);
-            lv_obj_set_width(aidogui_ui.sensordark.RespBar, 114);
+        if (object_ok(aidogui_ui.sensordark.Mq137Val)) {
+            lv_obj_set_style_text_font(aidogui_ui.sensordark.Mq137Val, &ui_font_prompt_cn_12, 0);
         }
         break;
     case SCR_SENSOR_LIGHT:
-        if (object_ok(aidogui_ui.sensorlight.MetricVal1)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal1, &ui_font_prompt_cn_16, 0);
-        if (object_ok(aidogui_ui.sensorlight.MetricVal2)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal2, &ui_font_prompt_cn_16, 0);
-        if (object_ok(aidogui_ui.sensorlight.MetricVal3)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal3, &ui_font_prompt_cn_16, 0);
+        if (object_ok(aidogui_ui.sensorlight.MetricVal1)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal1, &ui_font_prompt_cn_12, 0);
+        if (object_ok(aidogui_ui.sensorlight.MetricVal2)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal2, &ui_font_prompt_cn_12, 0);
+        if (object_ok(aidogui_ui.sensorlight.MetricVal3)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal3, &ui_font_prompt_cn_12, 0);
         if (object_ok(aidogui_ui.sensorlight.MetricVal4)) lv_obj_set_style_text_font(aidogui_ui.sensorlight.MetricVal4, &ui_font_prompt_cn_16, 0);
         if (object_ok(aidogui_ui.sensorlight.RespLabel)) {
-            lv_obj_set_width(aidogui_ui.sensorlight.RespLabel, 92);
+            lv_obj_set_width(aidogui_ui.sensorlight.RespLabel, 216);
             lv_obj_set_style_text_font(aidogui_ui.sensorlight.RespLabel, &ui_font_prompt_cn_12, 0);
-            lv_obj_set_style_text_color(aidogui_ui.sensorlight.RespLabel, lv_color_hex(0x3B5E64), 0);
         }
-        if (object_ok(aidogui_ui.sensorlight.RespBar)) {
-            lv_obj_set_x(aidogui_ui.sensorlight.RespBar, 110);
-            lv_obj_set_width(aidogui_ui.sensorlight.RespBar, 114);
+        if (object_ok(aidogui_ui.sensorlight.Mq137Val)) {
+            lv_obj_set_style_text_font(aidogui_ui.sensorlight.Mq137Val, &ui_font_prompt_cn_12, 0);
         }
         break;
     case SCR_NETWORK_DARK:
@@ -1179,16 +1063,60 @@ static void polish_screen_widgets(ui_screen_id_t id)
         if (object_ok(aidogui_ui.audiolight.VolumeValue)) lv_obj_set_style_text_font(aidogui_ui.audiolight.VolumeValue, &ui_font_prompt_cn_14, 0);
         break;
     case SCR_DISPLAY_DARK:
+        display_menu_style_row_ensure(false);
+        if (object_ok(aidogui_ui.displaydark.ThemeLabel)) lv_obj_set_y(aidogui_ui.displaydark.ThemeLabel, 50);
+        if (object_ok(aidogui_ui.displaydark.DayButton)) lv_obj_set_y(aidogui_ui.displaydark.DayButton, 46);
+        if (object_ok(aidogui_ui.displaydark.NightButton)) lv_obj_set_y(aidogui_ui.displaydark.NightButton, 46);
+        if (object_ok(aidogui_ui.displaydark.Row100)) {
+            lv_obj_set_y(aidogui_ui.displaydark.Row100, 117);
+            lv_obj_set_height(aidogui_ui.displaydark.Row100, 32);
+        }
+        if (object_ok(aidogui_ui.displaydark.Label100)) lv_obj_set_y(aidogui_ui.displaydark.Label100, 7);
+        if (object_ok(aidogui_ui.displaydark.Value100)) {
+            lv_obj_set_y(aidogui_ui.displaydark.Value100, 6);
+            lv_obj_set_style_text_font(aidogui_ui.displaydark.Value100, &ui_font_prompt_cn_14, 0);
+        }
+        if (object_ok(aidogui_ui.displaydark.BacklightLabel)) lv_obj_set_y(aidogui_ui.displaydark.BacklightLabel, 155);
+        if (object_ok(aidogui_ui.displaydark.BacklightValue)) {
+            lv_obj_set_y(aidogui_ui.displaydark.BacklightValue, 155);
+            lv_obj_set_style_text_font(aidogui_ui.displaydark.BacklightValue, &ui_font_prompt_cn_14, 0);
+        }
+        if (object_ok(aidogui_ui.displaydark.BacklightSlider)) lv_obj_set_y(aidogui_ui.displaydark.BacklightSlider, 178);
         style_slider_widget(aidogui_ui.displaydark.BacklightSlider);
+        if (object_ok(aidogui_ui.displaydark.SleepRow)) {
+            lv_obj_set_y(aidogui_ui.displaydark.SleepRow, 198);
+            lv_obj_set_height(aidogui_ui.displaydark.SleepRow, 32);
+        }
+        if (object_ok(aidogui_ui.displaydark.SleepLabel)) lv_obj_set_y(aidogui_ui.displaydark.SleepLabel, 7);
         polish_sleep_row(aidogui_ui.displaydark.SleepRow, aidogui_ui.displaydark.SleepSwitch, false);
-        if (object_ok(aidogui_ui.displaydark.BacklightValue)) lv_obj_set_style_text_font(aidogui_ui.displaydark.BacklightValue, &ui_font_prompt_cn_14, 0);
-        if (object_ok(aidogui_ui.displaydark.Value100)) lv_obj_set_style_text_font(aidogui_ui.displaydark.Value100, &ui_font_prompt_cn_14, 0);
         break;
     case SCR_DISPLAY_LIGHT:
+        display_menu_style_row_ensure(true);
+        if (object_ok(aidogui_ui.displaylight.ThemeLabel)) lv_obj_set_y(aidogui_ui.displaylight.ThemeLabel, 50);
+        if (object_ok(aidogui_ui.displaylight.DayButton)) lv_obj_set_y(aidogui_ui.displaylight.DayButton, 46);
+        if (object_ok(aidogui_ui.displaylight.NightButton)) lv_obj_set_y(aidogui_ui.displaylight.NightButton, 46);
+        if (object_ok(aidogui_ui.displaylight.Row100)) {
+            lv_obj_set_y(aidogui_ui.displaylight.Row100, 117);
+            lv_obj_set_height(aidogui_ui.displaylight.Row100, 32);
+        }
+        if (object_ok(aidogui_ui.displaylight.Label100)) lv_obj_set_y(aidogui_ui.displaylight.Label100, 7);
+        if (object_ok(aidogui_ui.displaylight.Value100)) {
+            lv_obj_set_y(aidogui_ui.displaylight.Value100, 6);
+            lv_obj_set_style_text_font(aidogui_ui.displaylight.Value100, &ui_font_prompt_cn_14, 0);
+        }
+        if (object_ok(aidogui_ui.displaylight.BacklightLabel)) lv_obj_set_y(aidogui_ui.displaylight.BacklightLabel, 155);
+        if (object_ok(aidogui_ui.displaylight.BacklightValue)) {
+            lv_obj_set_y(aidogui_ui.displaylight.BacklightValue, 155);
+            lv_obj_set_style_text_font(aidogui_ui.displaylight.BacklightValue, &ui_font_prompt_cn_14, 0);
+        }
+        if (object_ok(aidogui_ui.displaylight.BacklightSlider)) lv_obj_set_y(aidogui_ui.displaylight.BacklightSlider, 178);
         style_slider_widget(aidogui_ui.displaylight.BacklightSlider);
+        if (object_ok(aidogui_ui.displaylight.SleepRow)) {
+            lv_obj_set_y(aidogui_ui.displaylight.SleepRow, 198);
+            lv_obj_set_height(aidogui_ui.displaylight.SleepRow, 32);
+        }
+        if (object_ok(aidogui_ui.displaylight.SleepLabel)) lv_obj_set_y(aidogui_ui.displaylight.SleepLabel, 7);
         polish_sleep_row(aidogui_ui.displaylight.SleepRow, aidogui_ui.displaylight.SleepSwitch, true);
-        if (object_ok(aidogui_ui.displaylight.BacklightValue)) lv_obj_set_style_text_font(aidogui_ui.displaylight.BacklightValue, &ui_font_prompt_cn_14, 0);
-        if (object_ok(aidogui_ui.displaylight.Value100)) lv_obj_set_style_text_font(aidogui_ui.displaylight.Value100, &ui_font_prompt_cn_14, 0);
         break;
     case SCR_SYSTEM_DARK:
         if (object_ok(aidogui_ui.systemdark.Value52))  lv_obj_set_style_text_font(aidogui_ui.systemdark.Value52,  &ui_font_prompt_cn_14, 0);
@@ -1228,8 +1156,10 @@ static void prepare_screen_for_display(ui_screen_id_t id)
     if (lv_obj_get_parent(stage) != root) return;
 
     if (id == SCR_MENU_DARK || id == SCR_MENU_LIGHT) {
-        menu_history_ensure(id);
-        menu_fan_ensure(id);
+        int focus = s_focus_memory[id] >= 0 ? s_focus_memory[id] : 0;
+        if (focus >= MENU_ITEM_COUNT) focus = 0;
+        menu_views_prepare(stage, id == SCR_MENU_LIGHT,
+                           (menu_style_t)settings_get()->menu_style, focus);
     }
     polish_screen_widgets(id);
     lv_obj_set_size(stage, UI_WIDTH, UI_HEIGHT);
@@ -1253,14 +1183,38 @@ static void focus_ring_apply_theme(void)
     lv_obj_set_style_shadow_color(s_focus_ring, accent, 0);
 }
 
+static void focus_anim_x_cb(void *var, int32_t v) { lv_obj_set_x((lv_obj_t *)var, v); }
+static void focus_anim_y_cb(void *var, int32_t v) { lv_obj_set_y((lv_obj_t *)var, v); }
+static void focus_anim_w_cb(void *var, int32_t v) { lv_obj_set_width((lv_obj_t *)var, v); }
+static void focus_anim_h_cb(void *var, int32_t v) { lv_obj_set_height((lv_obj_t *)var, v); }
+
+static void focus_ring_animate_prop(lv_anim_exec_xcb_t exec_cb, int32_t start, int32_t end)
+{
+    if (start == end) {
+        exec_cb(s_focus_ring, end);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_focus_ring);
+    lv_anim_set_exec_cb(&a, exec_cb);
+    lv_anim_set_values(&a, start, end);
+    lv_anim_set_duration(&a, FOCUS_ANIM_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
 static void focus_ring_hide(void)
 {
-    if (object_ok(s_focus_ring)) lv_obj_add_flag(s_focus_ring, LV_OBJ_FLAG_HIDDEN);
+    if (object_ok(s_focus_ring)) {
+        lv_anim_delete(s_focus_ring, NULL);
+        lv_obj_add_flag(s_focus_ring, LV_OBJ_FLAG_HIDDEN);
+    }
     s_focus_target = NULL;
     s_focus_ring_placed = false;
 }
 
-static void focus_ring_position(void)
+static void focus_ring_move_to(bool glide)
 {
     if (!object_ok(s_focus_ring) || !object_ok(s_focus_target) || s_confirm_mode != CONFIRM_NONE) return;
 
@@ -1281,13 +1235,43 @@ static void focus_ring_position(void)
         s_focus_ring_cache[2] == w && s_focus_ring_cache[3] == h) {
         return;
     }
-    lv_obj_set_pos(s_focus_ring, x, y);
-    lv_obj_set_size(s_focus_ring, w, h);
+
+    /* 动态贴合目标控件圆角：全圆角药丸/圆形按钮配全圆角焦点框，卡片配 radius+2，彻底消除四角露缝 */
+    int32_t target_rad = lv_obj_get_style_radius(s_focus_target, LV_PART_MAIN);
+    int32_t min_half = (w < h ? w : h) / 2;
+    int32_t ring_rad = (target_rad >= min_half || target_rad >= 100)
+                           ? LV_RADIUS_CIRCLE
+                           : (target_rad > 4 ? target_rad + 2 : 6);
+    lv_obj_set_style_radius(s_focus_ring, ring_rad, 0);
+
+    if (glide && s_focus_ring_placed && !lv_obj_has_flag(s_focus_ring, LV_OBJ_FLAG_HIDDEN)) {
+        lv_anim_delete(s_focus_ring, focus_anim_x_cb);
+        lv_anim_delete(s_focus_ring, focus_anim_y_cb);
+        lv_anim_delete(s_focus_ring, focus_anim_w_cb);
+        lv_anim_delete(s_focus_ring, focus_anim_h_cb);
+        focus_ring_animate_prop(focus_anim_x_cb, lv_obj_get_x(s_focus_ring), x);
+        focus_ring_animate_prop(focus_anim_y_cb, lv_obj_get_y(s_focus_ring), y);
+        focus_ring_animate_prop(focus_anim_w_cb, lv_obj_get_width(s_focus_ring), w);
+        focus_ring_animate_prop(focus_anim_h_cb, lv_obj_get_height(s_focus_ring), h);
+    } else {
+        lv_anim_delete(s_focus_ring, focus_anim_x_cb);
+        lv_anim_delete(s_focus_ring, focus_anim_y_cb);
+        lv_anim_delete(s_focus_ring, focus_anim_w_cb);
+        lv_anim_delete(s_focus_ring, focus_anim_h_cb);
+        lv_obj_set_pos(s_focus_ring, x, y);
+        lv_obj_set_size(s_focus_ring, w, h);
+    }
+
     s_focus_ring_cache[0] = x;
     s_focus_ring_cache[1] = y;
     s_focus_ring_cache[2] = w;
     s_focus_ring_cache[3] = h;
     s_focus_ring_placed = true;
+}
+
+static void focus_ring_position(void)
+{
+    focus_ring_move_to(false);
 }
 
 static void focus_update(bool animate)
@@ -1303,23 +1287,38 @@ static void focus_update(bool animate)
     }
     if (s_focus_index < 0) s_focus_index = 0;
     if (s_focus_index >= count) s_focus_index = count - 1;
+    if (s_screen_id == SCR_MENU_DARK || s_screen_id == SCR_MENU_LIGHT) {
+        focus_ring_hide();
+        menu_views_set_focus(s_screen_id == SCR_MENU_LIGHT, s_focus_index, 0, animate);
+        return;
+    }
     lv_obj_t *target = focus_target_for(s_screen_id, s_focus_index);
     if (!object_ok(target)) {
         focus_ring_hide();
         return;
     }
+    bool was_placed = s_focus_ring_placed && !lv_obj_has_flag(s_focus_ring, LV_OBJ_FLAG_HIDDEN);
     bool changed = target != s_focus_target;
     s_focus_target = target;
     focus_ring_apply_theme();
     lv_obj_remove_flag(s_focus_ring, LV_OBJ_FLAG_HIDDEN);
     lv_obj_scroll_to_view(target, LV_ANIM_OFF);
-    focus_ring_position();
-    if (changed || animate) {
-        lv_anim_delete(s_focus_ring, NULL);
-        lv_obj_set_style_opa(s_focus_ring, LV_OPA_TRANSP, 0);
-        lv_obj_fade_in(s_focus_ring, FOCUS_ANIM_MS, 0);
-    } else {
+    lv_obj_update_layout(target);
+
+    if (was_placed && changed && animate) {
+        /* 同屏移动焦点：保持常亮不闪灭，丝滑弹性滑行到新选项 */
         lv_obj_set_style_opa(s_focus_ring, LV_OPA_COVER, 0);
+        focus_ring_move_to(true);
+    } else {
+        /* 首次出现或切屏首落位：直接落位并轻柔淡入 */
+        focus_ring_move_to(false);
+        if (!was_placed && animate) {
+            lv_anim_delete(s_focus_ring, NULL);
+            lv_obj_set_style_opa(s_focus_ring, LV_OPA_TRANSP, 0);
+            lv_obj_fade_in(s_focus_ring, FOCUS_FADE_MS, 0);
+        } else {
+            lv_obj_set_style_opa(s_focus_ring, LV_OPA_COVER, 0);
+        }
     }
 }
 
@@ -1329,6 +1328,11 @@ static void focus_move(int delta)
     if (count <= 1) return;
     s_focus_index = (s_focus_index + delta + count) % count;
     s_focus_memory[s_screen_id] = s_focus_index;
+    if (s_screen_id == SCR_MENU_DARK || s_screen_id == SCR_MENU_LIGHT) {
+        focus_ring_hide();
+        menu_views_set_focus(s_screen_id == SCR_MENU_LIGHT, s_focus_index, delta, true);
+        return;
+    }
     focus_update(true);
 }
 
@@ -1449,16 +1453,27 @@ static void apply_status_icon(lv_obj_t *icon, bool enabled, bool connected,
 {
     if (!object_ok(icon)) return;
 
+    radio_state_t state = !enabled ? RADIO_OFF
+                                   : (connected ? RADIO_CONNECTED : RADIO_CONNECTING);
+    /* 把 (state, light, 已初始化标志) 编码进 user_data，未变化时直接跳过，
+     * 避免 value_timer 每 500 ms 无条件标脏顶栏导致周期性重绘与闪烁。 */
+    uintptr_t packed = 0x80u | ((uintptr_t)state & 0x0Fu) | (light ? 0x10u : 0u);
+    uintptr_t prev_packed = (uintptr_t)lv_obj_get_user_data(icon);
+    if (prev_packed == packed) return;
+
+    radio_state_t previous = (prev_packed & 0x80u)
+                                 ? (radio_state_t)(prev_packed & 0x0Fu)
+                                 : RADIO_OFF;
+    lv_obj_set_user_data(icon, (void *)packed);
+
     if (!enabled) {
         lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_user_data(icon, (void *)(uintptr_t)RADIO_OFF);
         return;
     }
 
     lv_obj_remove_flag(icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(icon, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
-    radio_state_t state = connected ? RADIO_CONNECTED : RADIO_CONNECTING;
     lv_color_t color = connected
         ? (light ? lv_color_hex(0x007A5A) : lv_color_hex(0x55F2B6))
         : (light ? lv_color_hex(0xB86B00) : lv_color_hex(0xFFB74D));
@@ -1477,12 +1492,10 @@ static void apply_status_icon(lv_obj_t *icon, bool enabled, bool connected,
         else lv_obj_add_flag(check, LV_OBJ_FLAG_HIDDEN);
     }
 
-    radio_state_t previous = (radio_state_t)(uintptr_t)lv_obj_get_user_data(icon);
     if (previous != state) {
         lv_anim_delete(dot, NULL);
         lv_obj_set_style_opa(dot, LV_OPA_TRANSP, 0);
-        lv_obj_fade_in(dot, 220, 0);
-        lv_obj_set_user_data(icon, (void *)(uintptr_t)state);
+        lv_obj_fade_in(dot, 200, 0);
         ESP_LOGI(TAG, "%s 状态图标: %s", name, connected ? "已连接" : "连接中");
     }
 }
@@ -1497,13 +1510,35 @@ static void refresh_top_status(ui_screen_id_t id)
     apply_status_icon(ble, net_ble_enabled(), net_ble_connected(), light, "蓝牙");
 }
 
+static void toast_opa_cb(void *var, int32_t v)
+{
+    lv_obj_t *obj = (lv_obj_t *)var;
+    if (object_ok(obj)) lv_obj_set_style_opa(obj, (lv_opa_t)v, 0);
+}
+
+static void toast_y_cb(void *var, int32_t v)
+{
+    lv_obj_t *obj = (lv_obj_t *)var;
+    if (object_ok(obj)) lv_obj_set_y(obj, v);
+}
+
+static void toast_fade_done_cb(lv_anim_t *a)
+{
+    lv_obj_t *obj = (lv_obj_t *)a->var;
+    if (object_ok(obj)) lv_obj_del(obj);
+    if (s_toast == obj) s_toast = NULL;
+}
+
 static void toast_delete(void)
 {
     if (s_toast_timer != NULL) {
         lv_timer_del(s_toast_timer);
         s_toast_timer = NULL;
     }
-    if (object_ok(s_toast)) lv_obj_del(s_toast);
+    if (object_ok(s_toast)) {
+        lv_anim_delete(s_toast, NULL);
+        lv_obj_del(s_toast);
+    }
     s_toast = NULL;
 }
 
@@ -1511,8 +1546,19 @@ static void toast_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
     s_toast_timer = NULL;
-    if (object_ok(s_toast)) lv_obj_del(s_toast);
-    s_toast = NULL;
+    if (!object_ok(s_toast)) {
+        s_toast = NULL;
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_toast);
+    lv_anim_set_exec_cb(&a, toast_opa_cb);
+    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+    lv_anim_set_duration(&a, 150);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+    lv_anim_set_completed_cb(&a, toast_fade_done_cb);
+    lv_anim_start(&a);
 }
 
 static void show_toast_theme(const char *text, bool light)
@@ -1536,11 +1582,37 @@ static void show_toast_theme(const char *text, bool light)
 
     lv_obj_t *label = lv_label_create(s_toast);
     lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, s_screen_id == SCR_FAN ? &ui_font_fan_cn_16 : &ui_font_prompt_cn_16, 0);
+    const lv_font_t *toast_font = &ui_font_prompt_cn_16;
+    if (s_screen_id == SCR_FAN) {
+        toast_font = &ui_font_fan_cn_16;
+    } else if (!font_can_render_utf8(&ui_font_prompt_cn_16, text) &&
+               font_can_render_utf8(&ui_font_menu_cn_16, text)) {
+        toast_font = &ui_font_menu_cn_16;
+    }
+    lv_obj_set_style_text_font(label, toast_font, 0);
     lv_obj_set_style_text_color(label, light ? lv_color_hex(0x17373D) : lv_color_hex(0xD7E8EB), 0);
     lv_obj_center(label);
+
+    /* 轻盈上浮 + 淡入，告别生硬弹出与突然闪没 */
     lv_obj_set_style_opa(s_toast, LV_OPA_TRANSP, 0);
-    lv_obj_fade_in(s_toast, 100, 0);
+    lv_anim_t ao;
+    lv_anim_init(&ao);
+    lv_anim_set_var(&ao, s_toast);
+    lv_anim_set_exec_cb(&ao, toast_opa_cb);
+    lv_anim_set_values(&ao, LV_OPA_TRANSP, LV_OPA_COVER);
+    lv_anim_set_duration(&ao, 150);
+    lv_anim_set_path_cb(&ao, lv_anim_path_ease_out);
+    lv_anim_start(&ao);
+
+    lv_anim_t ay;
+    lv_anim_init(&ay);
+    lv_anim_set_var(&ay, s_toast);
+    lv_anim_set_exec_cb(&ay, toast_y_cb);
+    lv_anim_set_values(&ay, -2, -10);
+    lv_anim_set_duration(&ay, 170);
+    lv_anim_set_path_cb(&ay, lv_anim_path_ease_out);
+    lv_anim_start(&ay);
+
     s_toast_timer = lv_timer_create(toast_timer_cb, 1450, NULL);
     lv_timer_set_repeat_count(s_toast_timer, 1);
 }
@@ -1636,6 +1708,8 @@ static void confirm_execute(void)
          * 否则界面还停在旧主题/旧开关上，与 NVS 内容对不上。 */
         s_light_theme = s->light_theme;
         s_fan_is_light = s->light_theme;
+        menu_views_invalidate(false);
+        menu_views_invalidate(true);
         net_wifi_set_enabled(s->wifi_enabled);
         net_ble_set_enabled(s->ble_enabled);
         fan_apply_idle();
@@ -1851,71 +1925,73 @@ static void handle_history_key(button_id_t key, bool repeat)
 static void navigate_home(void)
 {
     galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
+    focus_ring_hide();
     fan_apply_idle();
     finish_edit_mode(true);
     init_screen_for(SCR_HOME);
     prepare_screen_for_display(SCR_HOME);
-    _ui_screen_change_ex(&aidogui_ui.screen1.root, LV_SCREEN_LOAD_ANIM_FADE_IN, 200, 0, false, true);
+    _ui_screen_change_ex(&aidogui_ui.screen1.root, LV_SCREEN_LOAD_ANIM_FADE_IN, 190, 0, false, true);
     s_input_lock_until = lv_tick_get() + SCREEN_LOCK_MS;
 }
 
 static void navigate_to(ui_screen_id_t target, int animation)
 {
     galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
+    focus_ring_hide();
     finish_edit_mode(true);
     init_screen_for(target);
     prepare_screen_for_display(target);
     switch (target) {
     case SCR_HOME:
-        _ui_screen_change_ex(&aidogui_ui.screen1.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.screen1.root, animation, 190, 0, false, true);
         break;
     case SCR_MONITOR:
-        _ui_screen_change_ex(&s_monitor_root, animation, 260, 0, false, true);
+        _ui_screen_change_ex(&s_monitor_root, animation, 210, 0, false, true);
         break;
     case SCR_MENU_DARK:
-        _ui_screen_change_ex(&aidogui_ui.menu.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.menu.root, animation, 190, 0, false, true);
         break;
     case SCR_MENU_LIGHT:
-        _ui_screen_change_ex(&aidogui_ui.menulight.root, animation, 240, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.menulight.root, animation, 190, 0, false, true);
         break;
     case SCR_SENSOR_DARK:
-        _ui_screen_change_ex(&aidogui_ui.sensordark.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.sensordark.root, animation, 190, 0, false, true);
         break;
     case SCR_SENSOR_LIGHT:
-        _ui_screen_change_ex(&aidogui_ui.sensorlight.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.sensorlight.root, animation, 190, 0, false, true);
         break;
     case SCR_NETWORK_DARK:
-        _ui_screen_change_ex(&aidogui_ui.networkdark.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.networkdark.root, animation, 190, 0, false, true);
         break;
     case SCR_NETWORK_LIGHT:
-        _ui_screen_change_ex(&aidogui_ui.networklight.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.networklight.root, animation, 190, 0, false, true);
         break;
     case SCR_BLE_DARK:
-        _ui_screen_change_ex(&aidogui_ui.bledark.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.bledark.root, animation, 190, 0, false, true);
         break;
     case SCR_BLE_LIGHT:
-        _ui_screen_change_ex(&aidogui_ui.blelight.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.blelight.root, animation, 190, 0, false, true);
         break;
     case SCR_AUDIO_DARK:
-        _ui_screen_change_ex(&aidogui_ui.audiodark.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.audiodark.root, animation, 190, 0, false, true);
         break;
     case SCR_AUDIO_LIGHT:
-        _ui_screen_change_ex(&aidogui_ui.audiolight.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.audiolight.root, animation, 190, 0, false, true);
         break;
     case SCR_DISPLAY_DARK:
-        _ui_screen_change_ex(&aidogui_ui.displaydark.root, animation, 240, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.displaydark.root, animation, 200, 0, false, true);
         break;
     case SCR_DISPLAY_LIGHT:
-        _ui_screen_change_ex(&aidogui_ui.displaylight.root, animation, 240, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.displaylight.root, animation, 200, 0, false, true);
         break;
     case SCR_SYSTEM_DARK:
-        _ui_screen_change_ex(&aidogui_ui.systemdark.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.systemdark.root, animation, 190, 0, false, true);
         break;
     case SCR_SYSTEM_LIGHT:
-        _ui_screen_change_ex(&aidogui_ui.systemlight.root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&aidogui_ui.systemlight.root, animation, 190, 0, false, true);
         break;
     case SCR_FAN:
-        _ui_screen_change_ex(&s_fan_root, animation, 220, 0, false, true);
+        _ui_screen_change_ex(&s_fan_root, animation, 190, 0, false, true);
         break;
     default:
         break;
@@ -1923,10 +1999,6 @@ static void navigate_to(ui_screen_id_t target, int animation)
     lv_obj_t *target_root = screen_root_for(target);
     if (object_ok(target_root)) {
         lv_obj_update_layout(target_root);
-        lv_obj_invalidate(target_root);
-        if (target == SCR_SENSOR_DARK || target == SCR_SENSOR_LIGHT) {
-            lv_refr_now(NULL);
-        }
     }
     s_input_lock_until = lv_tick_get() + SCREEN_LOCK_MS;
 }
@@ -1949,14 +2021,16 @@ static void cancel_measure_timer(void)
 static void show_result(void)
 {
     galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
+    focus_ring_hide();
     fan_apply_result();
     cancel_measure_timer();
     bool saved = history_capture_current();
+    cloud_relay_notify_detect_finish(s_measure_duration_ms, s_measure_origin);
     sensor_data_t d;
     sensor_get(&d);
     init_screen_for(SCR_RESULT);
     prepare_screen_for_display(SCR_RESULT);
-    _ui_screen_change_ex(&aidogui_ui.result.root, LV_SCREEN_LOAD_ANIM_FADE_IN, 300, 0, false, true);
+    _ui_screen_change_ex(&aidogui_ui.result.root, LV_SCREEN_LOAD_ANIM_FADE_IN, 220, 0, false, true);
     s_input_lock_until = lv_tick_get() + SCREEN_LOCK_MS;
     if (!d.valid) {
         audio_prompt_play(AUDIO_PROMPT_SENSOR_ERROR);
@@ -1967,33 +2041,84 @@ static void show_result(void)
     }
 }
 
-static void measure_done_cb(lv_timer_t *timer)
+static void measure_tick_cb(lv_timer_t *timer)
 {
     (void)timer;
-    s_measure_timer = NULL;
-    if (lv_screen_active() == aidogui_ui.detection.root) show_result();
+    if (lv_screen_active() != aidogui_ui.detection.root) {
+        cancel_measure_timer();
+        return;
+    }
+    const uint32_t total_ms = s_measure_duration_ms >= 1000U ? s_measure_duration_ms : 3200U;
+    uint32_t elapsed = lv_tick_elaps(s_measure_start_ms);
+    if (elapsed >= total_ms) {
+        cancel_measure_timer();
+        show_result();
+        return;
+    }
+    uint32_t pct = (elapsed * 100U) / total_ms;
+    if (pct > 99U) pct = 99U;
+    const char *stage = (pct < 35U) ? "01/03 · PURGE"
+                      : (pct < 78U) ? "02/03 · SAMPLING"
+                                    : "03/03 · ANALYZE";
+    lv_color_t col = (pct < 35U) ? lv_color_hex(0x67E8F9)
+                   : (pct < 78U) ? lv_color_hex(0x5EEAD4)
+                                 : lv_color_hex(0x34D399);
+    if (object_ok(aidogui_ui.detection.StageHint)) {
+        char buf[36];
+        snprintf(buf, sizeof(buf), "%s · %u%%", stage, (unsigned)pct);
+        set_label_text(aidogui_ui.detection.StageHint, buf);
+        lv_obj_set_style_text_color(aidogui_ui.detection.StageHint, col, 0);
+    }
 }
 
-static void start_measurement(void)
+static void start_measurement_ex(uint32_t duration_ms, const char *origin, bool emit_started)
 {
+    if (duration_ms < 1000U) duration_ms = 3200U;
+    if (duration_ms > 30000U) duration_ms = 30000U;
+    s_measure_duration_ms = duration_ms;
+    snprintf(s_measure_origin, sizeof(s_measure_origin), "%s",
+             (origin != NULL && origin[0] != '\0') ? origin : "device");
+
+    cloud_relay_notify_detect_start(duration_ms, s_measure_origin, emit_started);
+
+    if (object_ok(s_history_overlay)) close_history_overlay();
+    if (s_confirm_mode != CONFIRM_NONE) close_confirm();
+
     galaxy_effect_attach(NULL, GALAXY_MODE_OFF, 120, 120);
+    focus_ring_hide();
     fan_apply_detection();
     finish_edit_mode(true);
     init_screen_for(SCR_DETECTION);
     prepare_screen_for_display(SCR_DETECTION);
-    _ui_screen_change_ex(&aidogui_ui.detection.root, LV_SCREEN_LOAD_ANIM_FADE_IN, 220, 0, false, true);
+    if (object_ok(aidogui_ui.detection.StageHint)) {
+        set_label_text(aidogui_ui.detection.StageHint, "01/03 · PURGE · 0%");
+    }
+    _ui_screen_change_ex(&aidogui_ui.detection.root, LV_SCREEN_LOAD_ANIM_FADE_IN, 190, 0, false, true);
     s_input_lock_until = lv_tick_get() + SCREEN_LOCK_MS;
     cancel_measure_timer();
-    s_measure_timer = lv_timer_create(measure_done_cb, 3200, NULL);
-    lv_timer_set_repeat_count(s_measure_timer, 1);
+    s_measure_start_ms = lv_tick_get();
+    s_measure_timer = lv_timer_create(measure_tick_cb, 120, NULL);
     audio_prompt_play(AUDIO_PROMPT_START_DETECTION);
+}
+
+static void start_measurement(void)
+{
+    start_measurement_ex(3200U, "device", true);
+}
+
+static void cancel_measurement_ex(bool emit_cancel)
+{
+    cancel_measure_timer();
+    if (emit_cancel) {
+        cloud_relay_notify_detect_cancel(s_measure_origin);
+    }
+    audio_prompt_play(AUDIO_PROMPT_DETECTION_CANCELLED);
+    navigate_home();
 }
 
 static void cancel_measurement(void)
 {
-    cancel_measure_timer();
-    audio_prompt_play(AUDIO_PROMPT_DETECTION_CANCELLED);
-    navigate_home();
+    cancel_measurement_ex(true);
 }
 
 /* ------------------------- UTF-8 文本安全处理 ------------------------- */
@@ -2188,16 +2313,20 @@ static void refresh_audio(ui_screen_id_t id)
 static void refresh_display(ui_screen_id_t id)
 {
     char buf[12], dir[12];
-    snprintf(buf, sizeof(buf), "%u%%", settings_get()->brightness);
-    snprintf(dir, sizeof(dir), "%u°", (unsigned)(settings_get()->rotation & 3) * 90U);
+    const app_settings_t *cfg = settings_get();
+    snprintf(buf, sizeof(buf), "%u%%", cfg->brightness);
+    snprintf(dir, sizeof(dir), "%u°", (unsigned)(cfg->rotation & 3) * 90U);
+    const char *style_txt = menu_style_name((menu_style_t)cfg->menu_style);
     if (id == SCR_DISPLAY_DARK) {
         set_label_text(aidogui_ui.displaydark.BacklightValue, buf);
-        set_slider_value(aidogui_ui.displaydark.BacklightSlider, settings_get()->brightness);
+        set_slider_value(aidogui_ui.displaydark.BacklightSlider, cfg->brightness);
         set_label_text(aidogui_ui.displaydark.Value100, dir);
+        set_label_text(s_display_menu_val_dark, style_txt);
     } else if (id == SCR_DISPLAY_LIGHT) {
         set_label_text(aidogui_ui.displaylight.BacklightValue, buf);
-        set_slider_value(aidogui_ui.displaylight.BacklightSlider, settings_get()->brightness);
+        set_slider_value(aidogui_ui.displaylight.BacklightSlider, cfg->brightness);
         set_label_text(aidogui_ui.displaylight.Value100, dir);
+        set_label_text(s_display_menu_val_light, style_txt);
     }
 }
 
@@ -2239,6 +2368,77 @@ static void refresh_result(void)
     }
 }
 
+static void monitor_redraw_series(void)
+{
+    if (!object_ok(s_monitor_chart) || s_monitor_rs_series == NULL) return;
+    const int32_t *src = (s_monitor_channel == 0) ? s_monitor_hist_rs : s_monitor_hist_co2;
+    const lv_color_t line_col = (s_monitor_channel == 0)
+                                    ? lv_color_hex(0x34D399)
+                                    : lv_color_hex(0x22D3EE);
+    lv_chart_set_series_color(s_monitor_chart, s_monitor_rs_series, line_col);
+
+    if (object_ok(s_monitor_legend)) {
+        set_label_text(s_monitor_legend,
+                       s_monitor_channel == 0 ? "气阻 Rs (kΩ)  [OK]"
+                                              : "CO2 (ppm)  [OK]");
+        lv_obj_set_style_text_color(s_monitor_legend, line_col, 0);
+    }
+    if (object_ok(s_monitor_axis_unit)) {
+        set_label_text(s_monitor_axis_unit, s_monitor_channel == 0 ? "kΩ" : "ppm");
+    }
+
+    if (s_monitor_hist_len <= 0) {
+        lv_chart_set_all_values(s_monitor_chart, s_monitor_rs_series, 0);
+        return;
+    }
+
+    int32_t vmin = src[0];
+    int32_t vmax = src[0];
+    for (int i = 1; i < s_monitor_hist_len; i++) {
+        if (src[i] < vmin) vmin = src[i];
+        if (src[i] > vmax) vmax = src[i];
+    }
+
+    /* 窗口自适应纵轴：加 20% 呼吸留白且保证最小跨度，让微小气体变化也能清晰跃动 */
+    int32_t span = vmax - vmin;
+    int32_t min_span = (s_monitor_channel == 0) ? 8 : 80;
+    int32_t pad = span > 0 ? (span / 4 + 1) : (min_span / 2);
+    if (span + pad * 2 < min_span) pad = (min_span - span + 1) / 2;
+    int axis_min = (int)(vmin - pad);
+    int axis_max = (int)(vmax + pad);
+    if (axis_min < 0) {
+        axis_min = 0;
+        if (axis_max < min_span) axis_max = min_span;
+    }
+
+    if (axis_min != s_monitor_axis_min || axis_max != s_monitor_axis_max) {
+        s_monitor_axis_min = axis_min;
+        s_monitor_axis_max = axis_max;
+        lv_chart_set_axis_range(s_monitor_chart, LV_CHART_AXIS_PRIMARY_Y, axis_min, axis_max);
+        char txt[12];
+        if (object_ok(s_monitor_axis_top)) {
+            snprintf(txt, sizeof(txt), "%d", axis_max);
+            set_label_text(s_monitor_axis_top, txt);
+        }
+        if (object_ok(s_monitor_axis_bottom)) {
+            snprintf(txt, sizeof(txt), "%d", axis_min);
+            set_label_text(s_monitor_axis_bottom, txt);
+        }
+    }
+
+    /* 将历史窗口回填到 32 点折线 */
+    int32_t fill_head = src[0];
+    int pad_count = MONITOR_POINTS - s_monitor_hist_len;
+    for (int i = 0; i < pad_count; i++) {
+        lv_chart_set_value_by_id(s_monitor_chart, s_monitor_rs_series, (uint32_t)i, fill_head);
+    }
+    for (int i = 0; i < s_monitor_hist_len; i++) {
+        lv_chart_set_value_by_id(s_monitor_chart, s_monitor_rs_series,
+                                 (uint32_t)(pad_count + i), src[i]);
+    }
+    lv_chart_refresh(s_monitor_chart);
+}
+
 static void refresh_monitor(void)
 {
     sensor_data_t d;
@@ -2247,36 +2447,24 @@ static void refresh_monitor(void)
     aux_gas_get(&aux);
 
     bool rs_valid = d.gas_valid && d.heat_stable && isfinite(d.rs);
-    int rs_value = rs_valid ? (int)(d.rs + 0.5f) : 0;
-    int axis_max = 10;
-    if (rs_value > 10) axis_max = 20;
-    if (rs_value > 20) axis_max = 50;
-    if (rs_value > 50) axis_max = 100;
-    if (rs_value > 100) axis_max = 200;
-    if (rs_value > 200) axis_max = 500;
-    if (rs_value > 500) axis_max = 1000;
-    if (axis_max != s_monitor_axis_max) {
-        s_monitor_axis_max = axis_max;
-        if (object_ok(s_monitor_chart)) {
-            lv_chart_set_axis_range(s_monitor_chart, LV_CHART_AXIS_PRIMARY_Y, 0, axis_max);
-        }
-        if (object_ok(s_monitor_axis_top)) {
-            char axis_text[12];
-            snprintf(axis_text, sizeof(axis_text), "%d", axis_max);
-            set_label_text(s_monitor_axis_top, axis_text);
-        }
-    }
+    int32_t rs_value = rs_valid ? (int32_t)(d.rs + 0.5f) : 0;
+    int32_t co2_value = (aux.scd41.present && aux.scd41.valid) ? (int32_t)aux.scd41.co2_ppm : 400;
+
     if (object_ok(s_monitor_chart) && rs_valid &&
         (!s_monitor_has_sample || d.sample_count != s_monitor_last_sample_count)) {
-        if (rs_value > s_monitor_axis_max) rs_value = s_monitor_axis_max;
-        if (!s_monitor_has_sample) {
-            /* 首帧用真实阻值初始化基线，避免左侧 0 值悬崖。 */
-            lv_chart_set_all_values(s_monitor_chart, s_monitor_rs_series, rs_value);
+        if (s_monitor_hist_len < MONITOR_POINTS) {
+            s_monitor_hist_rs[s_monitor_hist_len] = rs_value;
+            s_monitor_hist_co2[s_monitor_hist_len] = co2_value;
+            s_monitor_hist_len++;
         } else {
-            lv_chart_set_next_value(s_monitor_chart, s_monitor_rs_series, rs_value);
+            memmove(s_monitor_hist_rs, s_monitor_hist_rs + 1, sizeof(int32_t) * (MONITOR_POINTS - 1));
+            memmove(s_monitor_hist_co2, s_monitor_hist_co2 + 1, sizeof(int32_t) * (MONITOR_POINTS - 1));
+            s_monitor_hist_rs[MONITOR_POINTS - 1] = rs_value;
+            s_monitor_hist_co2[MONITOR_POINTS - 1] = co2_value;
         }
         s_monitor_last_sample_count = d.sample_count;
         s_monitor_has_sample = true;
+        monitor_redraw_series();
     }
 
     char line1[64], line2[64], line3[64];
@@ -2334,18 +2522,27 @@ static void refresh_sensor(ui_screen_id_t id)
 
     int co2_pct = 0;
     const bool light = (id == SCR_SENSOR_LIGHT);
-    lv_color_t bar_col = light ? lv_color_hex(0x008A9B) : lv_color_hex(0x22D3EE);
+    lv_color_t bar_col = light ? lv_color_hex(0x0891B2) : lv_color_hex(0x22D3EE);
     if (aux.scd41.present && aux.scd41.valid) {
-        snprintf(co2_lbl, sizeof(co2_lbl), "CO2 %u", (unsigned)aux.scd41.co2_ppm);
+        snprintf(co2_lbl, sizeof(co2_lbl), "CO2  %u ppm", (unsigned)aux.scd41.co2_ppm);
         int ppm = (int)aux.scd41.co2_ppm;
         co2_pct = (ppm - 400) * 100 / 2100;
         if (co2_pct < 5) co2_pct = 5;
         if (co2_pct > 100) co2_pct = 100;
         if (ppm >= 1800) bar_col = light ? lv_color_hex(0xDC2626) : lv_color_hex(0xF87171);
         else if (ppm >= 1000) bar_col = light ? lv_color_hex(0xD97706) : lv_color_hex(0xFBBF24);
-        else bar_col = light ? lv_color_hex(0x059669) : lv_color_hex(0x55F2B6);
+        else bar_col = light ? lv_color_hex(0x059669) : lv_color_hex(0x34D399);
     } else {
-        snprintf(co2_lbl, sizeof(co2_lbl), "CO2 --");
+        snprintf(co2_lbl, sizeof(co2_lbl), "CO2  -- ppm");
+    }
+
+    char nh3_val[16];
+    if (aux.mq137.ads1115_present && aux.mq137.valid && isfinite(aux.mq137.rs_kohm)) {
+        snprintf(nh3_val, sizeof(nh3_val), "%.1f kΩ", aux.mq137.rs_kohm);
+    } else if (aux.mq137.ads1115_present && aux.mq137.warmup_remaining_ms > 0U) {
+        snprintf(nh3_val, sizeof(nh3_val), "预热 %us", (unsigned)(aux.mq137.warmup_remaining_ms / 1000U));
+    } else {
+        snprintf(nh3_val, sizeof(nh3_val), "-- ppm");
     }
 
     if (id == SCR_SENSOR_DARK) {
@@ -2354,6 +2551,7 @@ static void refresh_sensor(ui_screen_id_t id)
         set_label_text(aidogui_ui.sensordark.MetricVal3, press);
         set_label_text(aidogui_ui.sensordark.MetricVal4, rs);
         set_label_text(aidogui_ui.sensordark.RespLabel, co2_lbl);
+        set_label_text(aidogui_ui.sensordark.Mq137Val, nh3_val);
         if (object_ok(aidogui_ui.sensordark.RespBar)) {
             lv_obj_set_style_bg_color(aidogui_ui.sensordark.RespBar, bar_col, LV_PART_INDICATOR | LV_STATE_DEFAULT);
             lv_bar_set_value(aidogui_ui.sensordark.RespBar, co2_pct, LV_ANIM_ON);
@@ -2364,6 +2562,7 @@ static void refresh_sensor(ui_screen_id_t id)
         set_label_text(aidogui_ui.sensorlight.MetricVal3, press);
         set_label_text(aidogui_ui.sensorlight.MetricVal4, rs);
         set_label_text(aidogui_ui.sensorlight.RespLabel, co2_lbl);
+        set_label_text(aidogui_ui.sensorlight.Mq137Val, nh3_val);
         if (object_ok(aidogui_ui.sensorlight.RespBar)) {
             lv_obj_set_style_bg_color(aidogui_ui.sensorlight.RespBar, bar_col, LV_PART_INDICATOR | LV_STATE_DEFAULT);
             lv_bar_set_value(aidogui_ui.sensorlight.RespBar, co2_pct, LV_ANIM_ON);
@@ -2413,6 +2612,8 @@ static void refresh_values_for(ui_screen_id_t id)
     case SCR_DETECTION: refresh_detection(); break;
     case SCR_RESULT: refresh_result(); break;
     case SCR_MONITOR: refresh_monitor(); break;
+    case SCR_MENU_DARK:
+    case SCR_MENU_LIGHT: menu_views_refresh(id == SCR_MENU_LIGHT); break;
     case SCR_SENSOR_DARK:
     case SCR_SENSOR_LIGHT: refresh_sensor(id); break;
     case SCR_NETWORK_DARK:
@@ -2447,7 +2648,7 @@ static void sync_screen(void)
         galaxy_effect_attach(aidogui_ui.screen1.HomeStage, GALAXY_MODE_HOME, 120, 104);
         break;
     case SCR_DETECTION:
-        galaxy_effect_attach(aidogui_ui.detection.DetectionStage, GALAXY_MODE_DETECTION, 120, 116);
+        galaxy_effect_attach(aidogui_ui.detection.DetectionStage, GALAXY_MODE_DETECTION, 120, 110);
         break;
     case SCR_RESULT:
         galaxy_effect_attach(aidogui_ui.result.ResultStage, GALAXY_MODE_RESULT, 120, 108);
@@ -2467,6 +2668,7 @@ static void sync_screen(void)
         if (s_focus_index >= count) s_focus_index = count - 1;
     }
     s_focus_target = NULL;
+    s_focus_ring_placed = false;
     uint32_t min_lock = lv_tick_get() + SCREEN_LOCK_MS;
     if (s_input_lock_until < min_lock) s_input_lock_until = min_lock;
     refresh_values_for(next);
@@ -2726,13 +2928,24 @@ static void handle_display_key(button_id_t key, bool repeat)
             navigate_to(light ? SCR_DISPLAY_DARK : SCR_DISPLAY_LIGHT,
                         LV_SCREEN_LOAD_ANIM_FADE_IN);
         } else if (s_focus_index == 1) {
-            rotate_display(1);
+            app_settings_t *cfg = settings_get();
+            cfg->menu_style = (uint8_t)((cfg->menu_style + 1U) % MENU_STYLE_COUNT);
+            settings_save();
+            menu_views_invalidate(false);
+            menu_views_invalidate(true);
+            refresh_display(s_screen_id);
+            audio_prompt_play(AUDIO_PROMPT_SETTINGS_SAVED);
+            char toast[28];
+            snprintf(toast, sizeof(toast), "菜单风格 %s", menu_style_name((menu_style_t)cfg->menu_style));
+            show_toast(toast);
         } else if (s_focus_index == 2) {
+            rotate_display(1);
+        } else if (s_focus_index == 3) {
             s_edit_brightness_backup = settings_get()->brightness;
             s_edit_mode = EDIT_BRIGHTNESS;
             focus_ring_apply_theme();
             show_toast("左右调节  确认保存  返回取消");
-        } else if (s_focus_index == 3) {
+        } else if (s_focus_index == 4) {
             app_ui_screen_off();
         }
     } else if (key == BTN_BACK) {
@@ -2776,7 +2989,11 @@ static void handle_key(button_id_t key, bool repeat)
         else if (key == BTN_BACK) navigate_menu();
         break;
     case SCR_MONITOR:
-        if (key == BTN_LEFT || key == BTN_BACK) {
+        if (key == BTN_OK) {
+            s_monitor_channel ^= 1;
+            monitor_redraw_series();
+            show_toast(s_monitor_channel == 0 ? "气阻 Rs (kΩ)" : "CO2 (ppm)");
+        } else if (key == BTN_LEFT || key == BTN_BACK) {
             navigate_to(SCR_HOME, LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
         }
         break;
@@ -2838,6 +3055,26 @@ static void input_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
     sync_screen();
+
+    /* 响应来自官网 3D / 手机 H5 的远程扫描指令（LVGL 线程安全执行） */
+    cloud_detect_req_t req;
+    if (cloud_relay_poll_detect_req(&req)) {
+        if (req.cmd == CLOUD_DETECT_CMD_START) {
+            if (s_screen_off) {
+                s_screen_off = false;
+                bsp_backlight_set(settings_get()->brightness);
+            }
+            ESP_LOGI(TAG, "远程触发端侧嗅觉扫描: origin=%s duration=%u ms",
+                     req.origin, (unsigned)req.duration_ms);
+            start_measurement_ex(req.duration_ms, req.origin, false);
+        } else if (req.cmd == CLOUD_DETECT_CMD_CANCEL) {
+            if (s_screen_id == SCR_DETECTION || s_measure_timer != NULL) {
+                ESP_LOGI(TAG, "远程取消端侧嗅觉扫描: origin=%s", req.origin);
+                cancel_measurement_ex(false);
+            }
+        }
+    }
+
     button_event_t event;
     while (buttons_poll_event(&event)) {
         if (s_screen_off) {
@@ -2991,5 +3228,13 @@ void app_ui_sim_show_screen(int id)
 {
     if (id <= SCR_NONE || id >= SCR_COUNT) return;
     navigate_to((ui_screen_id_t)id, LV_SCREEN_LOAD_ANIM_NONE);
+}
+
+void app_ui_sim_set_menu_style(int style)
+{
+    if (style < 0 || style >= MENU_STYLE_COUNT) return;
+    settings_get()->menu_style = (uint8_t)style;
+    menu_views_invalidate(false);
+    menu_views_invalidate(true);
 }
 #endif

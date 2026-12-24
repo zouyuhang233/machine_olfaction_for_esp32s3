@@ -123,15 +123,22 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             }
             break;
         case WIFI_EVENT_STA_DISCONNECTED: {
+            const wifi_event_sta_disconnected_t *disc =
+                (const wifi_event_sta_disconnected_t *)data;
+            const uint8_t reason = disc ? disc->reason : 0;
             const bool was = s_connected;
             s_connected = false;
             strcpy(s_ip, "0.0.0.0");
             if (s_enabled && s_ssid[0] != '\0' && s_retry < WIFI_MAX_RETRY) {
                 ++s_retry;
-                ESP_LOGW(TAG, "disconnected, retry %d/%d", s_retry, WIFI_MAX_RETRY);
+                ESP_LOGW(TAG, "disconnected (reason=%u%s), retry %d/%d",
+                         (unsigned)reason,
+                         reason == WIFI_REASON_NO_AP_FOUND ? " NO_AP_FOUND/5GHz?" : "",
+                         s_retry, WIFI_MAX_RETRY);
                 (void)esp_wifi_connect();
             } else if (s_enabled && s_ssid[0] != '\0') {
-                ESP_LOGW(TAG, "give up after %d retries", WIFI_MAX_RETRY);
+                ESP_LOGW(TAG, "give up after %d retries (last reason=%u)",
+                         WIFI_MAX_RETRY, (unsigned)reason);
             }
             if (was || s_retry >= WIFI_MAX_RETRY) {
                 notify_status();

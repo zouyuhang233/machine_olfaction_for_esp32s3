@@ -30,7 +30,15 @@ void app_main(void)
     ESP_ERROR_CHECK(lvgl_port_start());
     cmd_start_serial_rx();
 
-    bsp_backlight_set(settings_get()->brightness);
+    /* 等待首帧渲染落屏后柔和渐亮背光，消除开机硬闪 */
+    vTaskDelay(pdMS_TO_TICKS(60));
+    const uint8_t target_bl = settings_get()->brightness;
+    for (int step = 1; step <= 10; step++) {
+        uint8_t v = (uint8_t)((uint32_t)target_bl * (uint32_t)(step * step) / 100U);
+        bsp_backlight_set(v);
+        vTaskDelay(pdMS_TO_TICKS(16));
+    }
+    bsp_backlight_set(target_bl);
     ESP_LOGI(TAG, "应用 UI 已启动");
 
     for (;;) {

@@ -109,6 +109,7 @@ static void pump_lvgl(int ms, int64_t *last_us)
 /* 定向验收场景：直接跳到 Wi-Fi 页 / 系统页的深浅两套主题并截图，
  * 用于核对中文热点名降级显示与系统页布局。 */
 void app_ui_sim_show_screen(int id); /* 仅仿真器可用的钩子（app_ui.c 内实现） */
+void app_ui_sim_set_menu_style(int style);
 
 static void dump_named(HWND hwnd, const char *dir, const char *name)
 {
@@ -159,6 +160,70 @@ static void run_screen_dump(HWND hwnd, const char *dir, int64_t *last_us)
     dump_named(hwnd, dir, "system_confirm.bmp");
 
     ESP_LOGI(TAG, "定向截屏完成：%s", dir);
+}
+
+static void run_menus_dump(HWND hwnd, const char *dir, int64_t *last_us)
+{
+    pump_lvgl(1700, last_us);
+
+    /* 方案 C（默认）：深色第 1 页 & 翻到第 2 页 + 浅色第 1 页 */
+    app_ui_sim_set_menu_style(0);
+    app_ui_sim_show_screen(4); /* SCR_MENU_DARK */
+    pump_lvgl(550, last_us);
+    dump_named(hwnd, dir, "01_menu_c_dark_p1.bmp");
+
+    for (int k = 0; k < 4; ++k) {
+        buttons_inject(BTN_RIGHT);
+        pump_lvgl(240, last_us);
+    }
+    pump_lvgl(450, last_us);
+    dump_named(hwnd, dir, "02_menu_c_dark_p2.bmp");
+
+    app_ui_sim_show_screen(5); /* SCR_MENU_LIGHT */
+    pump_lvgl(550, last_us);
+    dump_named(hwnd, dir, "03_menu_c_light_p1.bmp");
+
+    /* 方案 A（轮播）：深色（默认项 + 切到风扇） + 浅色 */
+    app_ui_sim_set_menu_style(1);
+    app_ui_sim_show_screen(4);
+    pump_lvgl(550, last_us);
+    dump_named(hwnd, dir, "04_menu_a_dark.bmp");
+
+    buttons_inject(BTN_RIGHT);
+    pump_lvgl(350, last_us);
+    dump_named(hwnd, dir, "05_menu_a_dark_fan.bmp");
+
+    app_ui_sim_show_screen(5);
+    pump_lvgl(550, last_us);
+    dump_named(hwnd, dir, "06_menu_a_light.bmp");
+
+    /* 方案 B（列表）：深色 + 浅色 */
+    app_ui_sim_set_menu_style(2);
+    app_ui_sim_show_screen(4);
+    pump_lvgl(550, last_us);
+    dump_named(hwnd, dir, "07_menu_b_dark.bmp");
+
+    app_ui_sim_show_screen(5);
+    pump_lvgl(550, last_us);
+    dump_named(hwnd, dir, "08_menu_b_light.bmp");
+
+    /* 显示设置页（深色焦点在菜单风格行 + 浅色切换菜单风格并显示 Toast） */
+    app_ui_sim_set_menu_style(0);
+    app_ui_sim_show_screen(14); /* SCR_DISPLAY_DARK */
+    pump_lvgl(500, last_us);
+    buttons_inject(BTN_RIGHT);
+    pump_lvgl(350, last_us);
+    dump_named(hwnd, dir, "09_display_dark.bmp");
+
+    app_ui_sim_show_screen(15); /* SCR_DISPLAY_LIGHT */
+    pump_lvgl(500, last_us);
+    buttons_inject(BTN_RIGHT);
+    pump_lvgl(350, last_us);
+    buttons_inject(BTN_OK);
+    pump_lvgl(450, last_us);
+    dump_named(hwnd, dir, "10_display_light_toast.bmp");
+
+    ESP_LOGI(TAG, "全菜单与显示设置截屏完成：%s", dir);
 }
 
 static void run_auto_dump(HWND hwnd, const char *dir, int64_t *last_us)
@@ -279,6 +344,8 @@ int main(void)
         const char *scenario = getenv("SIM_DUMP_SCENARIO");
         if (scenario != NULL && strcmp(scenario, "screens") == 0) {
             run_screen_dump(hwnd, dump_dir, &last_us);
+        } else if (scenario != NULL && strcmp(scenario, "menus") == 0) {
+            run_menus_dump(hwnd, dump_dir, &last_us);
         } else {
             run_auto_dump(hwnd, dump_dir, &last_us);
         }

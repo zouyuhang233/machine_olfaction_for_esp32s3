@@ -39,9 +39,13 @@ static const char *TAG = "cloud_relay";
 #define RELAY_TASK_STACK     8192
 #define RELAY_TASK_PRIO      4
 #define RELAY_RX_BUF_SIZE    1024
-#define RELAY_TX_BUF_SIZE    768
+#define RELAY_TX_BUF_SIZE    1024
+#define RELAY_TX_QUEUE_LEN   8
+#define RELAY_TX_ITEM_SIZE   384
 #define RELAY_SENSOR_MS      1000
 #define RELAY_PING_MS        25000
+#define RELAY_POLL_MS        40
+#define RELAY_PROGRESS_US    220000LL
 
 typedef struct {
     bool active;
@@ -49,6 +53,7 @@ typedef struct {
     int64_t duration_us;
     int64_t last_progress_us;
     uint32_t last_sample_seq;
+    char origin[16];
     double temp_sum;
     double humi_sum;
     double press_sum;
@@ -74,10 +79,65 @@ static char s_path[64] = RELAY_DEFAULT_PATH;
 static char s_token[96] = "";
 static char s_last_error[64] = "";
 
-static bool s_pending_session;
-static char s_pending_session_json[384];
+static char s_tx_q[RELAY_TX_QUEUE_LEN][RELAY_TX_ITEM_SIZE];
+static int s_tx_head;
+static int s_tx_tail;
+static int s_tx_count;
 
+static cloud_detect_req_t s_pending_req;
 static remote_detect_t s_detect;
+
+static void sanitize_origin(const char *src, char *dst, size_t dst_sz)
+{
+    if (dst == NULL || dst_sz == 0) return;
+    if (src == NULL || src[0] == '\0') {
+        snprintf(dst, dst_sz, "device");
+        return;
+    }
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 1 < dst_sz; ++i) {
+        char c = src[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            dst[j++] = c;
+        }
+    }
+    if (j == 0) {
+        snprintf(dst, dst_sz, "remote");
+    } else {
+        dst[j] = '\0';
+    }
+}
+
+/* 调用前须已持有 s_lock */
+static void enqueue_tx_locked(const char *json)
+{
+    if (!s_connected || json == NULL || json[0] == '\0') return;
+    if (s_tx_count >= RELAY_TX_QUEUE_LEN) {
+        /* 丢弃最旧一条，保证最新状态不丢失 */
+        s_tx_head = (s_tx_head + 1) % RELAY_TX_QUEUE_LEN;
+        s_tx_count--;
+    }
+    snprintf(s_tx_q[s_tx_tail], RELAY_TX_ITEM_SIZE, "%s", json);
+    s_tx_tail = (s_tx_tail + 1) % RELAY_TX_QUEUE_LEN;
+    s_tx_count++;
+}
+
+static bool dequeue_tx(char *out, size_t out_sz)
+{
+    if (s_lock == NULL || out == NULL || out_sz == 0) return false;
+    bool got = false;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
+        if (s_tx_count > 0) {
+            snprintf(out, out_sz, "%s", s_tx_q[s_tx_head]);
+            s_tx_head = (s_tx_head + 1) % RELAY_TX_QUEUE_LEN;
+            s_tx_count--;
+            got = true;
+        }
+        xSemaphoreGive(s_lock);
+    }
+    return got;
+}
 
 static void set_last_error(const char *msg)
 {
@@ -198,7 +258,7 @@ static bool ws_send_frame(esp_tls_t *tls, uint8_t opcode, const uint8_t *payload
         return true;
     }
 
-    uint8_t masked[RELAY_TX_BUF_SIZE];
+    static uint8_t masked[RELAY_TX_BUF_SIZE];
     if (len > sizeof(masked)) {
         return false;
     }
@@ -278,24 +338,20 @@ static bool ws_handshake(esp_tls_t *tls, const char *host, uint16_t port,
     return true;
 }
 
-static void start_remote_detect(double seconds)
+static void reset_detect_locked(uint32_t duration_ms, const char *origin)
 {
-    if (!isfinite(seconds) || seconds < 1.0) {
-        seconds = 3.2;
-    }
-    if (seconds > 30.0) {
-        seconds = 30.0;
-    }
+    if (duration_ms < 1000U) duration_ms = 3200U;
+    if (duration_ms > 30000U) duration_ms = 30000U;
     memset(&s_detect, 0, sizeof(s_detect));
     s_detect.active = true;
     s_detect.start_us = esp_timer_get_time();
-    s_detect.duration_us = (int64_t)(seconds * 1000000.0);
+    s_detect.duration_us = (int64_t)duration_ms * 1000LL;
     s_detect.last_progress_us = 0;
     s_detect.all_heat_stable = true;
-    ESP_LOGI(TAG, "remote detect started (%.1fs)", seconds);
+    sanitize_origin(origin, s_detect.origin, sizeof(s_detect.origin));
 }
 
-static void accumulate_detect_sample(void)
+static void accumulate_detect_sample_locked(void)
 {
     sensor_data_t d;
     sensor_get(&d);
@@ -331,28 +387,32 @@ static void accumulate_detect_sample(void)
     }
 }
 
-static bool step_remote_detect(esp_tls_t *tls)
+static void build_session_json_locked(uint32_t fallback_duration_ms, const char *fallback_origin,
+                                      char *out, size_t out_sz)
 {
-    if (!s_detect.active) {
-        return true;
-    }
-    accumulate_detect_sample();
-    const int64_t now = esp_timer_get_time();
-    const int64_t elapsed = now - s_detect.start_us;
-    if (elapsed < s_detect.duration_us) {
-        if (now - s_detect.last_progress_us >= 350000LL) {
-            s_detect.last_progress_us = now;
-            double p = (double)elapsed / (double)s_detect.duration_us;
-            if (p < 0.0) p = 0.0;
-            if (p > 0.99) p = 0.99;
-            char msg[96];
-            snprintf(msg, sizeof(msg), "{\"type\":\"detect.progress\",\"progress\":%.3f}", p);
-            return ws_send_text(tls, msg);
+    accumulate_detect_sample_locked();
+
+    /* 如果扫描期间尚未捕获到新采样帧，用当前实时传感读数兜底，避免全 null */
+    if (s_detect.sample_count == 0) {
+        sensor_data_t d;
+        sensor_get(&d);
+        aux_gas_data_t aux;
+        aux_gas_get(&aux);
+        if (d.valid) {
+            if (isfinite(d.temp)) { s_detect.temp_sum = d.temp; s_detect.temp_n = 1; }
+            if (isfinite(d.humi)) { s_detect.humi_sum = d.humi; s_detect.humi_n = 1; }
+            if (isfinite(d.press)) { s_detect.press_sum = d.press; s_detect.press_n = 1; }
+            if (d.gas_valid && isfinite(d.rs)) { s_detect.rs_sum = d.rs; s_detect.rs_n = 1; }
+            s_detect.all_heat_stable = d.heat_stable;
+            s_detect.sample_count = 1;
         }
-        return true;
+        if (aux.scd41.present && aux.scd41.valid) {
+            s_detect.co2_sum = aux.scd41.co2_ppm;
+            s_detect.co2_n = 1;
+            if (s_detect.sample_count == 0) s_detect.sample_count = 1;
+        }
     }
 
-    s_detect.active = false;
     char temp[24], humi[24], press[24], rs[24], co2[24];
     if (s_detect.temp_n > 0) snprintf(temp, sizeof(temp), "%.2f", s_detect.temp_sum / s_detect.temp_n);
     else strcpy(temp, "null");
@@ -365,15 +425,56 @@ static bool step_remote_detect(esp_tls_t *tls)
     if (s_detect.co2_n > 0) snprintf(co2, sizeof(co2), "%d", (int)llround(s_detect.co2_sum / s_detect.co2_n));
     else strcpy(co2, "null");
 
-    char msg[320];
-    snprintf(msg, sizeof(msg),
-             "{\"type\":\"detect.session\",\"duration_ms\":%lld,\"temp_c\":%s,\"humidity_pct\":%s,"
-             "\"pressure_hpa\":%s,\"gas_kohm\":%s,\"co2_ppm\":%s,\"sample_count\":%d,\"heat_stable\":%s}",
-             (long long)(s_detect.duration_us / 1000LL),
-             temp, humi, press, rs, co2, s_detect.sample_count,
+    char origin[16];
+    sanitize_origin(s_detect.origin[0] ? s_detect.origin : fallback_origin, origin, sizeof(origin));
+    long long dur_ms = s_detect.duration_us > 0 ? (long long)(s_detect.duration_us / 1000LL) : (long long)fallback_duration_ms;
+
+    snprintf(out, out_sz,
+             "{\"type\":\"detect.session\",\"origin\":\"%s\",\"duration_ms\":%lld,"
+             "\"temp_c\":%s,\"humidity_pct\":%s,\"pressure_hpa\":%s,"
+             "\"gas_kohm\":%s,\"co2_ppm\":%s,\"sample_count\":%d,\"heat_stable\":%s}",
+             origin, dur_ms, temp, humi, press, rs, co2, s_detect.sample_count,
              s_detect.all_heat_stable ? "true" : "false");
-    ESP_LOGI(TAG, "remote detect finished (%d samples)", s_detect.sample_count);
-    return ws_send_text(tls, msg);
+}
+
+static bool step_remote_detect(esp_tls_t *tls)
+{
+    char msg[360] = {0};
+    if (s_lock == NULL || xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) != pdTRUE) {
+        return true;
+    }
+    if (!s_detect.active) {
+        xSemaphoreGive(s_lock);
+        return true;
+    }
+
+    accumulate_detect_sample_locked();
+    const int64_t now = esp_timer_get_time();
+    const int64_t elapsed = now - s_detect.start_us;
+
+    if (elapsed < s_detect.duration_us) {
+        if (now - s_detect.last_progress_us >= RELAY_PROGRESS_US) {
+            s_detect.last_progress_us = now;
+            double p = (double)elapsed / (double)s_detect.duration_us;
+            if (p < 0.0) p = 0.0;
+            if (p > 0.98) p = 0.98;
+            snprintf(msg, sizeof(msg),
+                     "{\"type\":\"detect.progress\",\"progress\":%.3f,\"origin\":\"%s\"}",
+                     p, s_detect.origin[0] ? s_detect.origin : "device");
+        }
+        xSemaphoreGive(s_lock);
+        return msg[0] ? ws_send_text(tls, msg) : true;
+    }
+
+    /* 正常情况下由 app_ui 的 show_result() 在 duration_ms 到达时统一收尾发 detect.session；
+     * 若超额 900ms 仍未收尾（如无 UI 兜底），由中继任务自动完结，避免前端无限等待。 */
+    if (elapsed >= s_detect.duration_us + 900000LL) {
+        build_session_json_locked((uint32_t)(s_detect.duration_us / 1000LL), s_detect.origin, msg, sizeof(msg));
+        s_detect.active = false;
+        ESP_LOGI(TAG, "detect fallback finished (%d samples)", s_detect.sample_count);
+    }
+    xSemaphoreGive(s_lock);
+    return msg[0] ? ws_send_text(tls, msg) : true;
 }
 
 static void handle_server_text(const char *text)
@@ -406,12 +507,44 @@ static void handle_server_text(const char *text)
             set_last_error(cJSON_IsString(err) ? err->valuestring : "relay_error");
         }
     } else if (cJSON_IsString(cmd) && cmd->valuestring != NULL) {
+        const cJSON *origin_js = cJSON_GetObjectItemCaseSensitive(root, "origin");
+        char origin[16];
+        sanitize_origin(cJSON_IsString(origin_js) ? origin_js->valuestring : "remote",
+                        origin, sizeof(origin));
+
         if (strcmp(cmd->valuestring, "detect.start") == 0) {
             const cJSON *sec = cJSON_GetObjectItemCaseSensitive(root, "seconds");
-            start_remote_detect(cJSON_IsNumber(sec) ? sec->valuedouble : 3.2);
+            double seconds = (cJSON_IsNumber(sec) && isfinite(sec->valuedouble)) ? sec->valuedouble : 3.2;
+            if (seconds < 1.0) seconds = 3.2;
+            if (seconds > 30.0) seconds = 30.0;
+            uint32_t duration_ms = (uint32_t)llround(seconds * 1000.0);
+
+            if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(100)) == pdTRUE) {
+                reset_detect_locked(duration_ms, origin);
+                char started_json[128];
+                snprintf(started_json, sizeof(started_json),
+                         "{\"type\":\"detect.started\",\"duration_ms\":%u,\"origin\":\"%s\"}",
+                         (unsigned)duration_ms, origin);
+                enqueue_tx_locked(started_json);
+                s_pending_req.cmd = CLOUD_DETECT_CMD_START;
+                s_pending_req.duration_ms = duration_ms;
+                snprintf(s_pending_req.origin, sizeof(s_pending_req.origin), "%s", origin);
+                xSemaphoreGive(s_lock);
+            }
+            ESP_LOGI(TAG, "remote detect.start from %s (%u ms)", origin, (unsigned)duration_ms);
         } else if (strcmp(cmd->valuestring, "detect.cancel") == 0) {
-            s_detect.active = false;
-            ESP_LOGI(TAG, "remote detect cancelled");
+            if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(100)) == pdTRUE) {
+                s_detect.active = false;
+                char cancel_json[96];
+                snprintf(cancel_json, sizeof(cancel_json),
+                         "{\"type\":\"detect.cancelled\",\"origin\":\"%s\"}", origin);
+                enqueue_tx_locked(cancel_json);
+                s_pending_req.cmd = CLOUD_DETECT_CMD_CANCEL;
+                s_pending_req.duration_ms = 0;
+                snprintf(s_pending_req.origin, sizeof(s_pending_req.origin), "%s", origin);
+                xSemaphoreGive(s_lock);
+            }
+            ESP_LOGI(TAG, "remote detect.cancel from %s", origin);
         }
     }
 
@@ -576,40 +709,32 @@ static void cloud_relay_task(void *arg)
         int64_t last_ping_us = esp_timer_get_time();
 
         while (alive && wifi_station_is_connected() && !s_reconnect_req) {
-            if (has_incoming_data(tls, 100)) {
+            if (has_incoming_data(tls, RELAY_POLL_MS)) {
                 if (!ws_poll_receive(tls)) {
                     alive = false;
                     break;
                 }
             }
 
-            if (s_detect.active) {
-                if (!step_remote_detect(tls)) {
+            /* 优先即时发送出站事件队列（detect.started / detect.session / detect.cancelled） */
+            char queued_msg[RELAY_TX_ITEM_SIZE];
+            while (alive && dequeue_tx(queued_msg, sizeof(queued_msg))) {
+                if (!ws_send_text(tls, queued_msg)) {
                     alive = false;
                     break;
                 }
             }
+            if (!alive) break;
 
-            /* 同步本机保存的检测记录 */
-            char local_session[384] = {0};
-            if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
-                if (s_pending_session) {
-                    snprintf(local_session, sizeof(local_session), "%s", s_pending_session_json);
-                    s_pending_session = false;
-                }
-                xSemaphoreGive(s_lock);
-            }
-            if (local_session[0] != '\0') {
-                if (!ws_send_text(tls, local_session)) {
-                    alive = false;
-                    break;
-                }
+            if (!step_remote_detect(tls)) {
+                alive = false;
+                break;
             }
 
             const int64_t now = esp_timer_get_time();
             if (now - last_sensor_us >= (int64_t)RELAY_SENSOR_MS * 1000LL) {
                 last_sensor_us = now;
-                char json[448];
+                static char json[960];
                 if (services_format_sensor_json(json, sizeof(json)) > 0) {
                     if (!ws_send_text(tls, json)) {
                         alive = false;
@@ -629,7 +754,13 @@ static void cloud_relay_task(void *arg)
 
         s_connected = false;
         s_viewers = 0;
-        s_detect.active = false;
+        if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
+            s_detect.active = false;
+            s_tx_head = 0;
+            s_tx_tail = 0;
+            s_tx_count = 0;
+            xSemaphoreGive(s_lock);
+        }
         (void)ws_send_frame(tls, 0x8U, NULL, 0);
         esp_tls_conn_destroy(tls);
         ESP_LOGW(TAG, "WSS disconnected, will retry in %d ms", backoff_ms);
@@ -692,6 +823,74 @@ void cloud_relay_on_wifi_changed(void)
     s_reconnect_req = true;
 }
 
+bool cloud_relay_poll_detect_req(cloud_detect_req_t *out)
+{
+    if (out == NULL || s_lock == NULL) return false;
+    bool got = false;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(10)) == pdTRUE) {
+        if (s_pending_req.cmd != CLOUD_DETECT_CMD_NONE) {
+            *out = s_pending_req;
+            memset(&s_pending_req, 0, sizeof(s_pending_req));
+            got = true;
+        }
+        xSemaphoreGive(s_lock);
+    }
+    return got;
+}
+
+void cloud_relay_notify_detect_start(uint32_t duration_ms, const char *origin, bool emit_started)
+{
+    if (s_lock == NULL) return;
+    if (duration_ms < 1000U) duration_ms = 3200U;
+    if (duration_ms > 30000U) duration_ms = 30000U;
+    char safe_origin[16];
+    sanitize_origin(origin, safe_origin, sizeof(safe_origin));
+
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
+        reset_detect_locked(duration_ms, safe_origin);
+        if (emit_started && s_connected) {
+            char started_json[128];
+            snprintf(started_json, sizeof(started_json),
+                     "{\"type\":\"detect.started\",\"duration_ms\":%u,\"origin\":\"%s\"}",
+                     (unsigned)duration_ms, safe_origin);
+            enqueue_tx_locked(started_json);
+        }
+        xSemaphoreGive(s_lock);
+    }
+}
+
+void cloud_relay_notify_detect_finish(uint32_t duration_ms, const char *origin)
+{
+    if (s_lock == NULL) return;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(80)) == pdTRUE) {
+        if (s_connected) {
+            char session_json[360];
+            build_session_json_locked(duration_ms ? duration_ms : 3200U, origin,
+                                      session_json, sizeof(session_json));
+            enqueue_tx_locked(session_json);
+        }
+        s_detect.active = false;
+        xSemaphoreGive(s_lock);
+    }
+}
+
+void cloud_relay_notify_detect_cancel(const char *origin)
+{
+    if (s_lock == NULL) return;
+    char safe_origin[16];
+    sanitize_origin(origin, safe_origin, sizeof(safe_origin));
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
+        s_detect.active = false;
+        if (s_connected) {
+            char cancel_json[96];
+            snprintf(cancel_json, sizeof(cancel_json),
+                     "{\"type\":\"detect.cancelled\",\"origin\":\"%s\"}", safe_origin);
+            enqueue_tx_locked(cancel_json);
+        }
+        xSemaphoreGive(s_lock);
+    }
+}
+
 void cloud_relay_notify_local_session(float temp_c, float humi_pct, float press_hpa,
                                       float rs_kohm, bool has_co2, uint16_t co2_ppm,
                                       bool heat_stable)
@@ -712,11 +911,13 @@ void cloud_relay_notify_local_session(float temp_c, float humi_pct, float press_
     else strcpy(co2, "null");
 
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
-        snprintf(s_pending_session_json, sizeof(s_pending_session_json),
-                 "{\"type\":\"detect.session\",\"duration_ms\":3200,\"temp_c\":%s,\"humidity_pct\":%s,"
-                 "\"pressure_hpa\":%s,\"gas_kohm\":%s,\"co2_ppm\":%s,\"sample_count\":1,\"heat_stable\":%s}",
+        char json[360];
+        snprintf(json, sizeof(json),
+                 "{\"type\":\"detect.session\",\"origin\":\"device\",\"duration_ms\":3200,"
+                 "\"temp_c\":%s,\"humidity_pct\":%s,\"pressure_hpa\":%s,"
+                 "\"gas_kohm\":%s,\"co2_ppm\":%s,\"sample_count\":1,\"heat_stable\":%s}",
                  temp, humi, press, rs, co2, heat_stable ? "true" : "false");
-        s_pending_session = true;
+        enqueue_tx_locked(json);
         xSemaphoreGive(s_lock);
     }
 }

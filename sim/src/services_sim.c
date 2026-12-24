@@ -10,6 +10,7 @@
  * 网络 / 蓝牙 / 音频 / Modbus 部分与固件 services.c 逐字一致（本来就是模拟实现）。
  */
 #include "services.h"
+#include "cloud_relay.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -336,4 +337,28 @@ void services_device_id(char *buf, size_t len)
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(buf, len, "%02X:%02X:%02X:%02X:%02X:%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+bool cloud_relay_poll_detect_req(cloud_detect_req_t *out)
+{
+    (void)out;
+    return false;
+}
+
+void cloud_relay_notify_detect_start(uint32_t duration_ms, const char *origin, bool emit_started)
+{
+    (void)duration_ms;
+    (void)origin;
+    (void)emit_started;
+}
+
+void cloud_relay_notify_detect_finish(uint32_t duration_ms, const char *origin)
+{
+    (void)duration_ms;
+    (void)origin;
+}
+
+void cloud_relay_notify_detect_cancel(const char *origin)
+{
+    (void)origin;
 }
