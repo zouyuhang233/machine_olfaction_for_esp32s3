@@ -1,7 +1,7 @@
 /** 后端返回结构类型定义（与 server/src/routes 一一对应） */
 
 export type FoodCategory = 'meat' | 'fruit' | 'vegetable' | 'blank' | 'mixed';
-export type EnvDomain = 'fridge_4c' | 'room_25c' | 'chamber' | 'mixed_odor';
+export type EnvDomain = 'fridge_4c' | 'room_25c';
 export type Split = 'train' | 'val' | 'test' | 'unassigned';
 export type Freshness = 'fresh' | 'sub_fresh' | 'spoiled' | 'na';
 export type QcStatus = 'pending' | 'verified' | 'rejected';
@@ -69,7 +69,78 @@ export type Sample = {
   food_sub_code: string | null;
   food_sub_name: string | null;
   env_domain: EnvDomain | null;
+  storage_temp_target_c?: number | null;
+  batch_origin_note?: string | null;
   dataset_split: Split;
+};
+
+export type RecordStageMeta = {
+  index?: number;
+  name: string;
+  phase: 'baseline' | 'exposure' | 'recovery';
+  planned_sec?: number;
+  start_ms: number;
+  end_ms: number;
+  frames?: number;
+};
+
+export type SamplePhoto = {
+  id: string;
+  filename: string;
+  orig_name?: string;
+  url: string;
+  mime: string;
+  size: number;
+  caption?: string | null;
+  uploaded_at: number;
+};
+
+export type SampleCsvFile = {
+  id: string;
+  filename: string;
+  orig_name?: string;
+  url: string;
+  download_url?: string;
+  size: number;
+  rows?: number;
+  uploaded_at: number;
+};
+
+export type TmStep = {
+  t: number;
+  d: number;
+  rs: number | null;
+  ok?: number | boolean;
+};
+
+export type TmStepSummary = {
+  step_idx: number;
+  temp_c: number | null;
+  dur_ms: number | null;
+  valid_frames: number;
+  stable_ratio: number | null;
+  r0: number | null;
+  mean: number | null;
+  min: number | null;
+  max: number | null;
+  std: number | null;
+  exp_mean: number | null;
+  exp_min: number | null;
+  rec_end: number | null;
+  ratio_min: number | null;
+  exp_ratio: number | null;
+  slope: number | null;
+};
+
+export type TmSummary = {
+  step_count: number;
+  tm_frames: number;
+  temps: (number | null)[];
+  ratio_low_high_base: number | null;
+  ratio_low_high_exp: number | null;
+  ratio_low_high_min: number | null;
+  ratio_shift: number | null;
+  steps: TmStepSummary[];
 };
 
 export type Frame = {
@@ -85,7 +156,7 @@ export type Frame = {
   scd41_humi_pct: number | null;
   nh3_kohm: number | null;
   heat_stable: number;
-  tm_steps?: unknown;
+  tm_steps?: TmStep[] | null;
 };
 
 export type SampleDetail = {
@@ -186,9 +257,12 @@ export type Analytics = {
   scatter: {
     id: number;
     sample_code: string;
+    sub_name?: string | null;
     temp: number | null;
     gas: number | null;
+    ratio_min?: number | null;
     co2: number | null;
+    co2_max?: number | null;
     hum: number | null;
     ah: number | null;
     level: Freshness;
@@ -196,6 +270,7 @@ export type Analytics = {
     domain: EnvDomain | null;
   }[];
   rsByLevel: Record<Freshness, Box>;
+  ratioByLevel?: Record<Freshness, Box>;
   co2ByLevel: Record<Freshness, Box>;
 };
 

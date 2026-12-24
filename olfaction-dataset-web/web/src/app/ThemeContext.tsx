@@ -1,7 +1,9 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { applyThemeToDom, runThemeWaveTransition } from '../lib/themeWaveTransition';
+import type { ThemeMode } from '../lib/themeWaveTransition';
 
-type Theme = 'dark' | 'light';
+type Theme = ThemeMode;
 const THEME_KEY = 'olfaction.theme';
 
 type ThemeCtx = { theme: Theme; toggle: () => void; set: (t: Theme) => void };
@@ -24,13 +26,11 @@ function initial(): Theme {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>(initial);
+  const themeRef = useRef<Theme>(theme);
+  themeRef.current = theme;
 
   useLayoutEffect(() => {
-    const root = document.documentElement;
-    root.setAttribute('data-theme', theme);
-    root.classList.toggle('dark', theme === 'dark');
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#090B0E' : '#F6F7F9');
+    applyThemeToDom(theme);
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {
@@ -38,8 +38,19 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [theme]);
 
-  const toggle = useCallback(() => setTheme((t) => (t === 'dark' ? 'light' : 'dark')), []);
-  const value = useMemo(() => ({ theme, toggle, set: setTheme }), [theme, toggle]);
+  const set = useCallback((next: Theme) => {
+    if (next === themeRef.current) return;
+    themeRef.current = next;
+    runThemeWaveTransition(next, () => {
+      setTheme(next);
+    });
+  }, []);
+
+  const toggle = useCallback(() => {
+    set(themeRef.current === 'dark' ? 'light' : 'dark');
+  }, [set]);
+
+  const value = useMemo(() => ({ theme, toggle, set }), [theme, toggle, set]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

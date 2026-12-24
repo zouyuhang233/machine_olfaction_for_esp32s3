@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS ds_batches (
   food_category ENUM('meat','fruit','vegetable','blank','mixed') NOT NULL COMMENT '食物大类',
   food_sub_code VARCHAR(32) NULL COMMENT '食物子类编码，如 beef / apple',
   food_sub_name VARCHAR(64) NULL COMMENT '食物子类中文名',
-  env_domain ENUM('fridge_4c','room_25c','chamber','mixed_odor') NULL DEFAULT 'fridge_4c'
-    COMMENT '储存环境域：冰箱4℃/室温25℃/恒温腔/混合气味',
+  env_domain ENUM('fridge_4c','room_25c') NULL DEFAULT 'fridge_4c'
+    COMMENT '存储环境：冰箱存储(约4℃)/常温存储(约25℃)',
   storage_temp_target_c DOUBLE NULL COMMENT '目标储存温度（℃）',
   weight_g DOUBLE NULL COMMENT '样品重量（g）',
   container_type VARCHAR(32) NULL COMMENT '容器类型',

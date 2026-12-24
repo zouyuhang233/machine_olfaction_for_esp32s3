@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
 import {
-  ArrowRight, ArrowUpRight, Check, Copy, Cpu, Database, Download, Flame, FlaskConical, Sparkles, Wind,
+  ArrowRight, ArrowUpRight, Check, Copy, Cpu, Database, Download, Flame, FlaskConical, Maximize2, Sparkles, Wind, X,
 } from 'lucide-react';
 import { useOverview } from '../app/OverviewContext';
+import { useLiveRelay } from '../app/LiveRelayContext';
+import { useToast } from '../app/ToastContext';
 import { HeroOlfactionScene } from '../components/HeroOlfactionScene';
 import { Tilt3D } from '../components/Tilt3D';
 import { SpotlightCard } from '../components/SpotlightCard';
@@ -43,6 +46,12 @@ const H5_VIEWS = [
   { id: 'device', label: '设备', img: `${ASSET_BASE}showcase/h5-device.png` },
   { id: 'monitor', label: '监测', img: `${ASSET_BASE}showcase/h5-monitor.png` },
   { id: 'detect', label: '检测', img: `${ASSET_BASE}showcase/h5-detect.png` },
+] as const;
+
+const PCB_VIEWS = [
+  { id: 'pcb-front', label: '3D 正面', img: `${ASSET_BASE}showcase/pcb-3d-front.webp` },
+  { id: 'pcb-back', label: '3D 背面', img: `${ASSET_BASE}showcase/pcb-3d-back.webp` },
+  { id: 'pcb-layout', label: '2D 走线', img: `${ASSET_BASE}showcase/pcb-2d-layout.webp` },
 ] as const;
 
 const SENSOR_CARDS = [
@@ -104,12 +113,14 @@ function AnimatedSlideDeck({
   prevIdx,
   aspectClass,
   altPrefix,
+  fitMode = 'cover',
 }: {
   items: readonly SlideItem[];
   activeIdx: number;
   prevIdx: number;
   aspectClass: string;
   altPrefix: string;
+  fitMode?: 'cover' | 'contain';
 }) {
   const forward = activeIdx >= prevIdx;
 
@@ -135,7 +146,9 @@ function AnimatedSlideDeck({
             key={item.id}
             src={item.img}
             alt={`${altPrefix} - ${item.label}`}
-            className="absolute inset-0 h-full w-full object-cover object-top will-change-transform"
+            className={`absolute inset-0 h-full w-full will-change-transform ${
+              fitMode === 'contain' ? 'object-contain p-3 sm:p-4' : 'object-cover object-top'
+            }`}
             style={{
               opacity: isActive ? 1 : 0,
               transform,
@@ -153,6 +166,8 @@ function AnimatedSlideDeck({
 
 export function Home() {
   const { data } = useOverview();
+  const { deviceOnline, liveSensor, scan, triggerScan, cancelScan } = useLiveRelay();
+  const { info: toastInfo } = useToast();
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const [qtViewIdx, setQtViewIdx] = useState(0);
@@ -162,6 +177,11 @@ export function Home() {
   const [h5ViewIdx, setH5ViewIdx] = useState(0);
   const [h5PrevIdx, setH5PrevIdx] = useState(0);
   const [h5HoverAuto, setH5HoverAuto] = useState(false);
+
+  const [pcbViewIdx, setPcbViewIdx] = useState(0);
+  const [pcbPrevIdx, setPcbPrevIdx] = useState(0);
+  const [pcbHoverAuto, setPcbHoverAuto] = useState(false);
+  const [pcbLightboxOpen, setPcbLightboxOpen] = useState(false);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -177,6 +197,14 @@ export function Home() {
     setH5ViewIdx((cur) => {
       if (cur === next) return cur;
       setH5PrevIdx(cur);
+      return next;
+    });
+  };
+
+  const selectPcb = (next: number) => {
+    setPcbViewIdx((cur) => {
+      if (cur === next) return cur;
+      setPcbPrevIdx(cur);
       return next;
     });
   };
@@ -204,10 +232,55 @@ export function Home() {
     return () => window.clearInterval(id);
   }, [h5HoverAuto]);
 
-  const device = data?.device;
-  const snap = data?.snapshot;
+  useEffect(() => {
+    if (!pcbHoverAuto || pcbLightboxOpen) return undefined;
+    const id = window.setInterval(() => {
+      setPcbViewIdx((cur) => {
+        setPcbPrevIdx(cur);
+        return (cur + 1) % PCB_VIEWS.length;
+      });
+    }, 2600);
+    return () => window.clearInterval(id);
+  }, [pcbHoverAuto, pcbLightboxOpen]);
+
+  useEffect(() => {
+    if (!pcbLightboxOpen) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPcbLightboxOpen(false);
+      else if (e.key === 'ArrowRight') {
+        setPcbViewIdx((cur) => {
+          setPcbPrevIdx(cur);
+          return (cur + 1) % PCB_VIEWS.length;
+        });
+      } else if (e.key === 'ArrowLeft') {
+        setPcbViewIdx((cur) => {
+          setPcbPrevIdx(cur);
+          return (cur - 1 + PCB_VIEWS.length) % PCB_VIEWS.length;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pcbLightboxOpen]);
+
+  const snap = liveSensor ?? data?.snapshot;
   const stats = data?.stats;
-  const online = Boolean(device?.online);
+  const online = deviceOnline;
+  const isScanning = scan.status === 'scanning';
+  const scanPct = Math.round(scan.progress * 100);
+  const scanOriginLabel =
+    scan.origin === 'device'
+      ? '单片机触发扫描'
+      : scan.origin === 'h5'
+        ? 'H5 远程扫描'
+        : '端侧嗅觉扫描';
+
+  const handleRequestScan = () => {
+    const res = triggerScan(3.2);
+    if (!res.sent && res.reason === 'offline') {
+      toastInfo('终端当前离线，仅展示本地脉冲预览');
+    }
+  };
 
   const copyText = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).then(() => {
@@ -264,6 +337,25 @@ export function Home() {
         },
       );
 
+      // 硬件 PCB 3D 舞台随滚动优雅浮现
+      gsap.fromTo(
+        '.pcb-3d-stage',
+        { rotateY: 9, scale: 0.95, y: 26, opacity: 0.82 },
+        {
+          rotateY: 0,
+          scale: 1,
+          y: 0,
+          opacity: 1,
+          ease: 'none',
+          scrollTrigger: {
+            trigger: '#hardware-pcb',
+            start: 'top 88%',
+            end: 'top 34%',
+            scrub: 0.75,
+          },
+        },
+      );
+
       // 其余区块流光浮现
       gsap.utils.toArray<HTMLElement>('.sec-reveal').forEach((el) => {
         gsap.from(el, {
@@ -288,24 +380,34 @@ export function Home() {
       {/* ====================================================================
           1 · 首屏 Hero：全幅无边界 3D 沉浸式舞台 + 悬浮液态玻璃遥测
          ==================================================================== */}
-      <section className="hero-stage-bg relative -mt-[68px] overflow-x-clip pt-[68px]">
+      <section className="hero-stage-bg relative -mt-[68px] overflow-x-clip">
         {/* 零 filter:blur 损耗的纯径向极光 + 极淡科技暗格 */}
         <div aria-hidden className="aurora-orb hero-orb-cyan absolute -left-24 top-10 h-[420px] w-[420px]" />
         <div aria-hidden className="aurora-orb--slow hero-orb-emerald absolute right-0 top-12 h-[500px] w-[500px]" />
         <div className="grid-veil pointer-events-none absolute inset-0 opacity-75" />
 
-        {/* 全幅无边界 Three.js 3D 画布：铺满整个 Hero 宽与高，零方框裁切 */}
-        <div className="absolute inset-0 z-0">
-          <HeroOlfactionScene className="h-full w-full" online={online} desktopOffsetRatio={0.21} />
+        {/* 全幅无边界 Three.js 3D 画布：铺满整个 Hero 宽与高，过渡期间独立实时 60fps 运转 */}
+        <div className="hero-3d-live absolute inset-0 z-0">
+          <HeroOlfactionScene
+            className="h-full w-full"
+            online={online}
+            scanning={isScanning}
+            scanSeq={scan.scanSeq}
+            doneSeq={scan.doneSeq}
+            onRequestScan={handleRequestScan}
+            desktopOffsetRatio={0.21}
+          />
         </div>
 
-        {/* 底部柔和羽化融入页面背景，不截断 3D 粒子 */}
+        {/* 底部柔和羽化融入页面背景（归属 root 层，避免与 hero-fg 旧快照叠加产生横带） */}
         <div
           aria-hidden
           className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-24 bg-gradient-to-t from-canvas via-canvas/45 to-transparent"
         />
 
-        <div className="pointer-events-none relative z-10 mx-auto grid max-w-[1160px] grid-cols-1 items-center gap-8 px-5 pb-16 pt-10 sm:px-6 lg:min-h-[670px] lg:grid-cols-12 lg:pb-20 lg:pt-12">
+        {/* Hero 前景层（文案与胶囊，与背景/导航栏像素级对齐同一条波浪线） */}
+        <div className="hero-fg-layer pointer-events-none relative z-10 w-full pt-[68px]">
+          <div className="relative mx-auto grid max-w-[1160px] grid-cols-1 items-center gap-8 px-5 pb-16 pt-10 sm:px-6 lg:min-h-[670px] lg:grid-cols-12 lg:pb-20 lg:pt-12">
           {/* 左：论文题目主标题 + 双扫光主按钮 */}
           <div className="lg:col-span-6">
             <h1 className="hero-in text-[28px] font-semibold leading-[1.24] tracking-[-0.025em] text-ink sm:text-[34px] lg:text-[38px]">
@@ -341,10 +443,52 @@ export function Home() {
           {/* 右：开放式 3D 交互区（无边框容器）+ 底部悬浮液态玻璃实时遥测胶囊 */}
           <div className="relative flex min-h-[360px] flex-col justify-between sm:min-h-[440px] lg:col-span-6 lg:min-h-[540px]">
             <div className="flex justify-end pt-2">
-              <div className="glass-3d inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] text-muted opacity-80">
-                <Sparkles size={12} className="text-emerald" />
-                任意处拖拽旋转 360°
-              </div>
+              {isScanning ? (
+                <div className="pointer-events-auto glass-3d inline-flex items-center gap-2.5 rounded-full border-emerald/40 px-3.5 py-1.5 text-[12px] text-ink shadow-[0_0_24px_-6px_rgba(16,185,129,0.65)]">
+                  <span className="h-2 w-2 animate-ping rounded-full bg-emerald" />
+                  <span className="font-medium text-emerald">{scanOriginLabel}</span>
+                  <span className="tnum font-semibold text-ink">{scanPct}%</span>
+                  <span className="h-1 w-14 overflow-hidden rounded-full bg-line/15">
+                    <span
+                      className="block h-full rounded-full bg-gradient-to-r from-emerald to-cyan transition-[width] duration-150"
+                      style={{ width: `${Math.max(4, scanPct)}%` }}
+                    />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={cancelScan}
+                    className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-muted transition hover:bg-line/10 hover:text-ink"
+                    title="取消本次扫描"
+                    aria-label="取消扫描"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ) : scan.status === 'done' && scan.lastSession ? (
+                <button
+                  type="button"
+                  onClick={handleRequestScan}
+                  className="pointer-events-auto glass-3d inline-flex items-center gap-2 rounded-full border-emerald/35 px-3.5 py-1.5 text-[11.5px] text-ink transition hover:border-emerald/60"
+                  title="点击再次触发端侧嗅觉扫描"
+                >
+                  <Check size={12} className="text-emerald" />
+                  <span className="font-medium text-emerald">扫描完成</span>
+                  <span className="tnum text-muted">
+                    {scan.lastSession.gas_kohm != null ? `Rs ${fmtNum(scan.lastSession.gas_kohm, 1)} kΩ` : ''}
+                    {scan.lastSession.gas_kohm != null && scan.lastSession.co2_ppm != null ? ' · ' : ''}
+                    {scan.lastSession.co2_ppm != null ? `CO₂ ${fmtNum(scan.lastSession.co2_ppm, 0)} ppm` : ''}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRequestScan}
+                  className="pointer-events-auto glass-3d inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11.5px] text-muted opacity-85 transition hover:border-emerald/40 hover:text-ink hover:opacity-100"
+                >
+                  <Sparkles size={12} className="text-emerald" />
+                  {online ? '拖拽 360° · 点击触发真机嗅觉扫描' : '拖拽 360° · 终端离线（本地预览）'}
+                </button>
+              )}
             </div>
 
             {/* 悬浮实时数字胶囊（纯数字，少文字） */}
@@ -374,6 +518,7 @@ export function Home() {
               </div>
             </div>
           </div>
+        </div>
         </div>
       </section>
 
@@ -625,6 +770,137 @@ export function Home() {
       </section>
 
       {/* ====================================================================
+          3.5 · 自研整机硬件底板：左 3D 悬浮 PCB 实景舞台 + 右精简架构与放大检视
+         ==================================================================== */}
+      <section
+        id="hardware-pcb"
+        className="sec-reveal mx-auto max-w-[1160px] scroll-mt-24 px-5 pt-16 sm:px-6 sm:pt-24"
+      >
+        <SpotlightCard
+          accent="violet"
+          maxTilt={1.8}
+          innerClassName="relative overflow-hidden px-6 py-8 sm:px-10 sm:py-9"
+        >
+          <div
+            aria-hidden
+            className="aurora-orb hero-orb-cyan absolute -left-24 -bottom-24 h-80 w-80"
+          />
+          <div
+            aria-hidden
+            className="aurora-orb--slow hero-orb-emerald absolute -right-24 -top-24 h-72 w-72"
+          />
+
+          <div className="relative grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-10">
+            {/* 左：真实 PCB 3D/2D 悬浮倾斜舞台 + 悬浮即切丝滑轮播 */}
+            <div className="relative flex flex-col items-center lg:col-span-6" style={{ perspective: '1300px' }}>
+              <div
+                aria-hidden
+                className="stage-pedestal absolute bottom-10 left-1/2 h-20 w-[72%] -translate-x-1/2 rounded-full"
+              />
+
+              <div
+                className="pcb-3d-stage w-full max-w-[430px] will-change-transform"
+                onMouseEnter={() => setPcbHoverAuto(true)}
+                onMouseLeave={() => setPcbHoverAuto(false)}
+              >
+                <Tilt3D maxTilt={8.5} className="w-full">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setPcbLightboxOpen(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setPcbLightboxOpen(true);
+                      }
+                    }}
+                    title="点击放大检视高清 PCB 图"
+                    className="group relative cursor-zoom-in overflow-hidden rounded-[22px] border border-line/12 bg-gradient-to-b from-canvas/85 via-canvas/55 to-canvas/85 shadow-[0_24px_60px_-24px_rgba(6,182,212,0.35)] backdrop-blur-md transition-colors duration-300 hover:border-cyan/35"
+                  >
+                    <div className="grid-veil pointer-events-none absolute inset-0 opacity-50" />
+                    <AnimatedSlideDeck
+                      items={PCB_VIEWS}
+                      activeIdx={pcbViewIdx}
+                      prevIdx={pcbPrevIdx}
+                      aspectClass="aspect-[4/4.35]"
+                      altPrefix="整机主控底板 PCB"
+                      fitMode="contain"
+                    />
+                    <span className="glass-3d pointer-events-none absolute right-3.5 top-3.5 z-10 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] text-muted opacity-80 transition-opacity duration-200 group-hover:opacity-100">
+                      <Maximize2 size={11} className="text-cyan" />
+                      放大
+                    </span>
+                  </div>
+                </Tilt3D>
+              </div>
+
+              <div className="mt-5 flex justify-center">
+                <div
+                  className="inline-flex items-center gap-1 rounded-full border border-line/10 bg-canvas/55 p-1 backdrop-blur-md"
+                  onMouseEnter={() => setPcbHoverAuto(false)}
+                >
+                  {PCB_VIEWS.map((view, idx) => (
+                    <button
+                      key={view.id}
+                      type="button"
+                      onMouseEnter={() => selectPcb(idx)}
+                      onFocus={() => selectPcb(idx)}
+                      onClick={() => selectPcb(idx)}
+                      className={`rounded-full px-3.5 py-1.5 text-[12.5px] transition-all duration-200 ${
+                        pcbViewIdx === idx
+                          ? 'bg-line/[0.14] font-medium text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      {view.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* 右：精简硬件规格与核心亮点 */}
+            <div className="lg:col-span-6">
+              <h2 className="text-[30px] font-semibold tracking-[-0.03em] text-ink sm:text-[38px]">
+                自研整机硬件底板
+              </h2>
+              <p className="mt-3 text-[15px] leading-7 text-muted">
+                Carrier Board v1.0 · 单板直插集成 · 沉金双层 PCB
+              </p>
+
+              <div className="mt-6 flex flex-wrap gap-2 text-[12.5px] text-muted">
+                <span className="glass-3d rounded-full px-3.5 py-1.5">ESP32-S3-N16R8 直插</span>
+                <span className="glass-3d rounded-full px-3.5 py-1.5">ST7789 1.54" 彩屏</span>
+                <span className="glass-3d rounded-full px-3.5 py-1.5">BME690 · SCD41 · MQ137</span>
+                <span className="glass-3d rounded-full px-3.5 py-1.5">ADS1115 + P-MOS 高边开关</span>
+                <span className="glass-3d rounded-full px-3.5 py-1.5">SU-03T 语音 · 5V PWM 风扇</span>
+                <span className="glass-3d rounded-full px-3.5 py-1.5">Type-C 5V/3A · SS34 防倒灌</span>
+              </div>
+
+              <div className="mt-7 grid grid-cols-3 gap-3">
+                <div className="glass-3d rounded-2xl px-4 py-3.5">
+                  <div className="tnum text-[18px] font-semibold text-ink">2 层</div>
+                  <div className="mt-0.5 text-[12px] text-muted">沉金双面布线</div>
+                </div>
+                <div className="glass-3d rounded-2xl px-4 py-3.5">
+                  <div className="tnum text-[18px] font-semibold text-ink">3 路</div>
+                  <div className="mt-0.5 text-[12px] text-muted">气敏传感阵列</div>
+                </div>
+                <div className="glass-3d rounded-2xl px-4 py-3.5">
+                  <div className="tnum text-[18px] font-semibold text-ink">4 键</div>
+                  <div className="mt-0.5 text-[12px] text-muted">独立人机交互</div>
+                </div>
+              </div>
+
+              <div className="mt-6 tnum text-[12px] text-faint">
+                3.3V 独立电源域隔离 · 预留 100k/49.9k 精密分压
+              </div>
+            </div>
+          </div>
+        </SpotlightCard>
+      </section>
+
+      {/* ====================================================================
           4 · 核心技术：三路传感器阵列（3 列）+ 端侧与科研架构（2 列）
          ==================================================================== */}
       <section
@@ -738,6 +1014,58 @@ export function Home() {
           </div>
         </SpotlightCard>
       </section>
+
+      {/* 高清 PCB 灯箱预览：通过 Portal 挂到 document.body，避开页面切入动画 transform 影响 fixed 定位 */}
+      {pcbLightboxOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="硬件 PCB 高清大图预览"
+          onClick={() => setPcbLightboxOpen(false)}
+          className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-black/82 p-4 backdrop-blur-md sm:p-8"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90vh] w-full max-w-[920px] flex-col items-center rounded-3xl border border-white/12 bg-[#0B1018]/94 p-4 shadow-2xl sm:p-6"
+          >
+            <div className="mb-3 flex w-full items-center justify-between">
+              <div className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] p-1">
+                {PCB_VIEWS.map((view, idx) => (
+                  <button
+                    key={view.id}
+                    type="button"
+                    onClick={() => selectPcb(idx)}
+                    className={`rounded-full px-3.5 py-1 text-[12.5px] transition-all ${
+                      pcbViewIdx === idx
+                        ? 'bg-white/15 font-medium text-white'
+                        : 'text-white/65 hover:text-white'
+                    }`}
+                  >
+                    {view.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPcbLightboxOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-white/80 transition hover:bg-white/15 hover:text-white"
+                aria-label="关闭预览"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex max-h-[76vh] w-full items-center justify-center overflow-hidden rounded-2xl bg-black/40 p-2">
+              <img
+                src={PCB_VIEWS[pcbViewIdx].img}
+                alt={`整机主控底板 PCB - ${PCB_VIEWS[pcbViewIdx].label}`}
+                className="max-h-[72vh] w-auto max-w-full object-contain"
+              />
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

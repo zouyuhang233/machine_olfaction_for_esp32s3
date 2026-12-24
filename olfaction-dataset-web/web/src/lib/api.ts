@@ -63,17 +63,37 @@ async function parse<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+/**
+ * 在途 GET 去重：同一 URL 的请求还没回来时，再发一次就复用同一个 Promise。
+ * 只合并「正在飞」的请求，落地即从表里删除——不会把旧数据当缓存返回。
+ * （场景：页面挂载即预取数据集首屏，用户很快点进数据集页时两侧请求合并成一次。）
+ */
+const inflightGets = new Map<string, Promise<unknown>>();
+
 export async function apiGet<T>(path: string, params?: Query, init?: RequestInit): Promise<T> {
   const t = getToken();
-  const res = await fetch(`${API_BASE}${path}${qs(params)}`, {
+  const url = `${API_BASE}${path}${qs(params)}`;
+  const canDedupe = !init?.signal && (!init?.method || init.method.toUpperCase() === 'GET');
+  if (canDedupe) {
+    const hit = inflightGets.get(url);
+    if (hit) return hit as Promise<T>;
+  }
+  const p = fetch(url, {
     ...init,
     headers: {
       Accept: 'application/json',
       ...(t ? { 'X-Dataset-Token': t } : {}),
       ...(init?.headers || {}),
     },
-  });
-  return parse<T>(res);
+  }).then((res) => parse<T>(res));
+  if (canDedupe) {
+    inflightGets.set(url, p);
+    const clear = () => {
+      if (inflightGets.get(url) === p) inflightGets.delete(url);
+    };
+    p.then(clear, clear);
+  }
+  return p;
 }
 
 export async function apiSend<T>(

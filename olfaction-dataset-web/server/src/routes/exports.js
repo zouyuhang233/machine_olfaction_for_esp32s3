@@ -29,7 +29,7 @@ const SELECT_SQL = `
          s.r0_gas_kohm, s.gas_kohm_mean, s.gas_kohm_min, s.gas_kohm_max, s.gas_kohm_std,
          s.gas_ratio_min, s.gas_slope, s.co2_ppm_mean, s.co2_ppm_max, s.co2_slope,
          s.temp_c_mean, s.humidity_pct_mean, s.pressure_hpa_mean, s.abs_humidity_gm3,
-         s.heat_stable_ratio
+         s.heat_stable_ratio, s.extra_features_json
   FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
 `;
 function filenameStamp(prefix, ext) {
@@ -45,7 +45,7 @@ async function resolveSelection(req) {
   return { rows, filter };
 }
 
-/** GET /api/export/features.csv —— 算法训练扁平表（UTF-8 BOM，Excel 友好） */
+/** GET /api/export/features.csv —— 算法训练扁平表（UTF-8 BOM，Excel 友好；含 TM 自动扩展列） */
 router.get('/export/features.csv', wrap(async (req, res) => {
   const { rows } = await resolveSelection(req);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -53,14 +53,59 @@ router.get('/export/features.csv', wrap(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Total-Samples', String(rows.length));
   res.write('\uFEFF');
-  res.write(`${FEATURE_COLUMNS.join(',')}\n`);
+
+  // 解析每行的多步温度调制摘要；若有 TM 样本则自动扩展对齐列，供机器学习直接读取
+  let maxTmSteps = 0;
+  const tmByRow = rows.map((row) => {
+    const extra = parseJson(row.extra_features_json, null);
+    const tm = extra && typeof extra === 'object' && extra.tm && Array.isArray(extra.tm.steps)
+      ? extra.tm
+      : null;
+    if (tm && tm.steps.length > maxTmSteps) maxTmSteps = tm.steps.length;
+    return tm;
+  });
+
+  const extraCols = [];
+  if (maxTmSteps > 0) {
+    extraCols.push('tm_step_count', 'tm_ratio_low_high_base', 'tm_ratio_low_high_exp', 'tm_ratio_shift');
+    for (let i = 0; i < maxTmSteps; i += 1) {
+      extraCols.push(
+        `tm_s${i}_temp_c`, `tm_s${i}_r0`, `tm_s${i}_mean`, `tm_s${i}_min`,
+        `tm_s${i}_ratio_min`, `tm_s${i}_slope`,
+      );
+    }
+  }
+  const allCols = [...FEATURE_COLUMNS, ...extraCols];
+  res.write(`${allCols.join(',')}\n`);
   if (!rows.length) {
     res.end();
     return;
   }
   let buf = '';
-  for (const row of rows) {
-    buf += FEATURE_COLUMNS.map((c) => csvCell(row[c])).join(',');
+  for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+    const row = rows[rIdx];
+    const tm = tmByRow[rIdx];
+    const baseCells = FEATURE_COLUMNS.map((c) => csvCell(row[c]));
+    if (maxTmSteps > 0) {
+      baseCells.push(
+        csvCell(tm ? tm.step_count : null),
+        csvCell(tm ? tm.ratio_low_high_base : null),
+        csvCell(tm ? tm.ratio_low_high_exp : null),
+        csvCell(tm ? tm.ratio_shift : null),
+      );
+      for (let i = 0; i < maxTmSteps; i += 1) {
+        const s = tm?.steps?.[i] ?? null;
+        baseCells.push(
+          csvCell(s ? s.temp_c : null),
+          csvCell(s ? s.r0 : null),
+          csvCell(s ? s.mean : null),
+          csvCell(s ? s.min : null),
+          csvCell(s ? s.ratio_min : null),
+          csvCell(s ? s.slope : null),
+        );
+      }
+    }
+    buf += baseCells.join(',');
     buf += '\n';
     if (buf.length > 256 * 1024) {
       res.write(buf);
@@ -123,6 +168,7 @@ router.get('/export/timeseries.jsonl', wrap(async (req, res) => {
     let buf = '';
     for (const sid of slice) {
       const r = rowById.get(sid);
+      const extra = parseJson(r.extra_features_json, null);
       const line = {
         type: 'sample',
         sample_id: sid,
@@ -163,6 +209,7 @@ router.get('/export/timeseries.jsonl', wrap(async (req, res) => {
           abs_humidity_gm3: r.abs_humidity_gm3,
           heat_stable_ratio: r.heat_stable_ratio,
         },
+        tm_summary: extra?.tm ?? null,
         frames: byId.get(sid) ?? [],
       };
       buf += `${JSON.stringify(line)}\n`;

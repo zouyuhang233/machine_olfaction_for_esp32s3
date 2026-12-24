@@ -15,16 +15,17 @@ export function Panel({
 }
 
 export function Badge({
-  children, tone = '', dot = false, className = '',
+  children, tone = '', dot = false, dotClass = 'bg-current', className = '',
 }: {
   children: ReactNode;
   tone?: string;
   dot?: boolean;
+  dotClass?: string;
   className?: string;
 }) {
   return (
     <span className={`chip ${tone} ${className}`}>
-      {dot ? <span className="h-1.5 w-1.5 rounded-full bg-current" /> : null}
+      {dot ? <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} /> : null}
       {children}
     </span>
   );

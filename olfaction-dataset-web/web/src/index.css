@@ -9,46 +9,50 @@
 :root,
 :root[data-theme='dark'] {
   --c-canvas: 9 11 14; /* #090B0E */
-  --c-panel: 17 21 28; /* #11151C */
-  --c-raised: 22 27 35; /* #161B23 */
+  --c-panel: 16 18 22; /* #101216 */
+  --c-raised: 22 25 30; /* #16191E */
   --c-line: 255 255 255; /* 描边用 /0.08 */
-  --c-ink: 232 236 242;
-  --c-muted: 139 148 163;
-  --c-faint: 94 103 117;
+  --c-ink: 236 238 242;
+  --c-muted: 142 149 160;
+  --c-faint: 96 103 114;
   --c-emerald: 16 185 129; /* #10B981 */
   --c-cyan: 6 182 212; /* #06B6D4 */
   --c-amber: 245 176 65;
   --c-rose: 244 114 138;
   --c-violet: 139 124 246;
-  --halo-emerald: 0.16;
-  --halo-cyan: 0.12;
-  --grid-line: rgba(255, 255, 255, 0.035);
-  --card-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.04), 0 24px 48px -32px rgba(0, 0, 0, 0.8);
+  --halo-emerald: 0.08;
+  --halo-cyan: 0.06;
+  --grid-line: rgba(255, 255, 255, 0.025);
+  --card-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.03), 0 8px 24px -20px rgba(0, 0, 0, 0.7);
   color-scheme: dark;
 }
 
 :root[data-theme='light'] {
-  --c-canvas: 246 247 249; /* 瓷白底 */
+  --c-canvas: 250 250 251; /* 极净素白 */
   --c-panel: 255 255 255;
-  --c-raised: 250 251 252;
-  --c-line: 12 16 22; /* 描边用 /0.09 */
-  --c-ink: 15 20 26;
-  --c-muted: 91 100 112;
-  --c-faint: 130 139 150;
-  --c-emerald: 4 150 105;
+  --c-raised: 246 247 249;
+  --c-line: 15 20 28; /* 描边用 /0.08 */
+  --c-ink: 17 20 24;
+  --c-muted: 96 104 116;
+  --c-faint: 140 148 158;
+  --c-emerald: 5 150 105;
   --c-cyan: 8 145 178;
-  --c-amber: 180 120 20;
-  --c-rose: 190 58 92;
-  --c-violet: 99 82 214;
-  --halo-emerald: 0.1;
-  --halo-cyan: 0.09;
-  --grid-line: rgba(9, 11, 14, 0.045);
-  --card-shadow: 0 1px 2px rgba(15, 20, 26, 0.04), 0 18px 40px -30px rgba(15, 20, 26, 0.35);
+  --c-amber: 180 116 16;
+  --c-rose: 196 56 88;
+  --c-violet: 109 86 216;
+  --halo-emerald: 0.05;
+  --halo-cyan: 0.04;
+  --grid-line: rgba(15, 20, 28, 0.03);
+  --card-shadow: 0 1px 2px rgba(15, 20, 28, 0.035);
   color-scheme: light;
 }
 
 * {
   border-color: rgb(var(--c-line) / 0.08);
+}
+
+html {
+  scrollbar-gutter: stable;
 }
 
 html,
@@ -154,15 +158,14 @@ body {
   }
 
   .btn-primary {
-    background: linear-gradient(180deg, rgb(var(--c-emerald) / 0.95), rgb(var(--c-emerald) / 0.82));
-    border-color: rgb(var(--c-emerald) / 0.5);
-    color: #04120C;
+    background-color: rgb(var(--c-ink));
+    border-color: rgb(var(--c-ink));
+    color: rgb(var(--c-canvas));
     font-weight: 600;
-    box-shadow: 0 10px 24px -14px rgb(var(--c-emerald) / 0.9);
+    box-shadow: none;
   }
   .btn-primary:hover {
-    background: linear-gradient(180deg, rgb(var(--c-emerald)), rgb(var(--c-emerald) / 0.9));
-    border-color: rgb(var(--c-emerald) / 0.7);
+    opacity: 0.88;
   }
 
   .btn-ghost {
@@ -203,17 +206,17 @@ body {
     transition: border-color 0.16s ease, box-shadow 0.16s ease;
   }
   .field:focus {
-    border-color: rgb(var(--c-emerald) / 0.55);
-    box-shadow: 0 0 0 3px rgb(var(--c-emerald) / 0.12);
+    border-color: rgb(var(--c-ink) / 0.32);
+    box-shadow: 0 0 0 3px rgb(var(--c-ink) / 0.06);
   }
   .field::placeholder {
     color: rgb(var(--c-faint));
   }
 
   select.field {
-    -webkit-appearance: none;
-    -moz-appearance: none;
-    appearance: none;
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
     white-space: nowrap;
     background-image: linear-gradient(45deg, transparent 50%, rgb(var(--c-muted)) 50%),
       linear-gradient(135deg, rgb(var(--c-muted)) 50%, transparent 50%);
@@ -221,6 +224,9 @@ body {
     background-size: 5px 5px, 5px 5px;
     background-repeat: no-repeat;
     padding-right: 28px;
+  }
+  select.field::-ms-expand {
+    display: none;
   }
 
   .link-underline {
@@ -262,70 +268,98 @@ body {
 }
 
 .glass-nav {
-  background: linear-gradient(180deg, rgb(var(--c-panel) / 0.8), rgb(var(--c-canvas) / 0.74));
-  backdrop-filter: saturate(175%) blur(18px);
-  -webkit-backdrop-filter: saturate(175%) blur(18px);
-  border: 1px solid rgb(var(--c-line) / 0.12);
-  box-shadow:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.12),
-    0 14px 36px -22px rgba(0, 0, 0, 0.65);
+  /* 滚动伸缩：顶部舒展 1160px → 下滑收拢 960px。
+     Layout 按滚动进度写 --nav-t（0…1，带缓动跟随），这里只做一次线性插值。 */
+  --nav-rest: 1160px;
+  --nav-tight: 960px;
+  --nav-t: 0;
+  width: min(100%, calc(var(--nav-rest) - (var(--nav-rest) - var(--nav-tight)) * var(--nav-t)));
+  background-color: rgb(var(--c-panel) / 0.82);
+  backdrop-filter: saturate(140%) blur(14px);
+  -webkit-backdrop-filter: saturate(140%) blur(14px);
+  border: 1px solid rgb(var(--c-line) / 0.09);
+  box-shadow: 0 6px 24px -18px rgba(0, 0, 0, 0.55);
   transform: translateZ(0);
   transition: box-shadow 260ms ease, border-color 260ms ease, background-color 260ms ease;
 }
 
 .glass-nav--scrolled {
-  border-color: rgb(var(--c-line) / 0.16);
-  box-shadow:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.14),
-    0 20px 44px -20px rgba(0, 0, 0, 0.82);
+  background-color: rgb(var(--c-panel) / 0.92);
+  border-color: rgb(var(--c-line) / 0.12);
+  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.65);
 }
 
 :root[data-theme='light'] .glass-nav {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(248, 250, 252, 0.82));
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.95),
-    0 14px 34px -22px rgba(15, 23, 42, 0.2);
+  background-color: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(15, 20, 28, 0.07);
+  box-shadow: 0 4px 18px -14px rgba(15, 20, 28, 0.16);
 }
 
 :root[data-theme='light'] .glass-nav--scrolled {
-  border-color: rgba(15, 23, 42, 0.12);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.98),
-    0 20px 40px -20px rgba(15, 23, 42, 0.28);
+  background-color: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 20, 28, 0.1);
+  box-shadow: 0 8px 24px -16px rgba(15, 20, 28, 0.22);
 }
 
-/* 顶部 Tab 栏液态玻璃弹簧滑块 + 悬停微光底托 */
+/* 顶部极简胶囊导航轨道（去除发光渐变与彩色焦散） */
+.nav-glass-track {
+  isolation: isolate;
+  background-color: rgb(var(--c-line) / 0.055);
+  border: 1px solid rgb(var(--c-line) / 0.06);
+}
+
+:root[data-theme='light'] .nav-glass-track {
+  background-color: rgba(15, 20, 28, 0.04);
+  border: 1px solid rgba(15, 20, 28, 0.05);
+}
+
+/* 激活态干净滑块 */
 .nav-pill-indicator {
-  background: linear-gradient(180deg, rgb(var(--c-line) / 0.15), rgb(var(--c-line) / 0.09));
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
-    0 4px 14px -6px rgba(0, 0, 0, 0.35);
+  background-color: rgb(255 255 255 / 0.11);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
   will-change: transform, width, opacity;
 }
 
+.nav-lens-rim {
+  display: none;
+}
+
 :root[data-theme='light'] .nav-pill-indicator {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(241, 245, 249, 0.88));
+  background-color: #ffffff;
+  border: 1px solid rgba(15, 20, 28, 0.06);
   box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 1),
-    0 2px 10px -3px rgba(15, 23, 42, 0.16),
-    0 0 0 1px rgba(15, 23, 42, 0.06);
+    0 1px 3px rgba(15, 20, 28, 0.08),
+    0 1px 1px rgba(15, 20, 28, 0.04);
 }
 
 .nav-pill-indicator--animated {
   transition:
-    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 340ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 200ms ease;
+    transform 340ms cubic-bezier(0.28, 1.12, 0.42, 1),
+    width 340ms cubic-bezier(0.28, 1.12, 0.42, 1),
+    opacity 180ms ease;
 }
 
 .nav-hover-indicator {
-  background: rgb(var(--c-line) / 0.055);
+  background-color: rgb(var(--c-line) / 0.05);
   will-change: transform, width, opacity;
   transition:
     transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
     width 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease;
+    opacity 150ms ease;
+}
+
+:root[data-theme='light'] .nav-hover-indicator {
+  background-color: rgba(15, 20, 28, 0.035);
+}
+
+.nav-tab-active {
+  color: rgb(var(--c-ink));
+  font-weight: 600;
+}
+
+:root[data-theme='light'] .nav-tab-active {
+  color: rgb(var(--c-ink));
 }
 
 /* 方向感知纯 GPU 合成层页面切换动效（仅 transform + opacity，零重排） */
@@ -367,15 +401,15 @@ body {
 }
 
 .page-enter-right {
-  animation: page-in-right 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-in-right 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .page-enter-left {
-  animation: page-in-left 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-in-left 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .page-enter-fade {
-  animation: page-in-fade 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-in-fade 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* 零 filter:blur 损耗的纯径向渐变极光球 */
@@ -585,6 +619,329 @@ body {
 /* ECharts 容器自适应 */
 .chart-wrap canvas {
   border-radius: 10px;
+}
+
+/* ============================================================
+   白天黑夜「从左到右液态波浪扫屏」纯 CSS GPU View Transition
+   - 三层矢量贝塞尔正弦波浪 mask-image（实心主体 + 两重半透明液态浪花）
+   - 仅平移 mask-position（纯合成层，0 JS 轮询 / 0 模糊滤镜重光栅化）
+   - 首屏 3D 画布独立为实时 live 层（theme-wave-live-3d），过渡全程 60fps 旋转不静止
+   - 全程 pointer-events: none，过渡期间点击与滚动零阻塞
+   ============================================================ */
+html.theme-wave-active::view-transition,
+html.theme-wave-active::view-transition-group(*),
+html.theme-wave-active::view-transition-image-pair(*),
+html.theme-wave-active::view-transition-old(*),
+html.theme-wave-active::view-transition-new(*) {
+  pointer-events: none;
+}
+
+html.theme-wave-live-3d .hero-3d-live {
+  view-transition-name: hero-3d;
+}
+
+html.theme-wave-live-3d .hero-fg-layer {
+  view-transition-name: hero-fg;
+}
+
+html.theme-wave-live-3d .site-header-layer {
+  view-transition-name: site-header;
+}
+
+html.theme-wave-active::view-transition-group(root) {
+  animation: none;
+  z-index: 1;
+}
+
+html.theme-wave-live-3d::view-transition-group(hero-3d) {
+  animation: none;
+  z-index: 2;
+}
+
+html.theme-wave-live-3d::view-transition-group(hero-fg) {
+  animation: none;
+  z-index: 3;
+}
+
+html.theme-wave-live-3d::view-transition-group(site-header) {
+  animation: none;
+  z-index: 4;
+}
+
+/* 3D 画布隐藏静止旧快照，全程显示实时 60fps 旋转并随波浪连续变色的活体 WebGL 层 */
+html.theme-wave-live-3d::view-transition-old(hero-3d) {
+  display: none;
+}
+
+html.theme-wave-live-3d::view-transition-new(hero-3d) {
+  animation: none;
+  mix-blend-mode: normal;
+  opacity: 1;
+}
+
+html.theme-wave-active::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+  z-index: 1;
+}
+
+@keyframes theme-wave-mask-sweep {
+  0% {
+    -webkit-mask-position: -160vw 0vh;
+    mask-position: -160vw 0vh;
+  }
+  100% {
+    -webkit-mask-position: 0vw -100vh;
+    mask-position: 0vw -100vh;
+  }
+}
+
+@keyframes theme-wave-mask-sweep-hero {
+  0% {
+    -webkit-mask-position: -160vw calc(0vh - var(--wave-hero-top, 0px));
+    mask-position: -160vw calc(0vh - var(--wave-hero-top, 0px));
+  }
+  100% {
+    -webkit-mask-position: 0vw calc(-100vh - var(--wave-hero-top, 0px));
+    mask-position: 0vw calc(-100vh - var(--wave-hero-top, 0px));
+  }
+}
+
+/* 单层纯净液态贝塞尔波浪（去除半透明台阶灰带）：波浪左侧展现新主题 */
+html.theme-wave-active::view-transition-new(root),
+html.theme-wave-live-3d::view-transition-new(site-header),
+html.theme-wave-live-3d::view-transition-new(hero-fg) {
+  mix-blend-mode: normal;
+  z-index: 999;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 260 200' preserveAspectRatio='none'%3E%3Cpath fill='%23000' d='M0 0 H126 C144 25 144 25 126 50 C108 75 108 75 126 100 C144 125 144 125 126 150 C108 175 108 175 126 200 H0 Z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 260 200' preserveAspectRatio='none'%3E%3Cpath fill='%23000' d='M0 0 H126 C144 25 144 25 126 50 C108 75 108 75 126 100 C144 125 144 125 126 150 C108 175 108 175 126 200 H0 Z'/%3E%3C/svg%3E");
+  -webkit-mask-size: 260vw 200vh;
+  mask-size: 260vw 200vh;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
+/* 前景与导航栏的旧快照使用严格互补的反向波浪遮罩：波浪扫过处立即裁掉旧毛玻璃，杜绝透底发灰 */
+html.theme-wave-live-3d::view-transition-old(site-header),
+html.theme-wave-live-3d::view-transition-old(hero-fg) {
+  mix-blend-mode: normal;
+  z-index: 1;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 260 200' preserveAspectRatio='none'%3E%3Cpath fill='%23000' d='M260 0 H126 C144 25 144 25 126 50 C108 75 108 75 126 100 C144 125 144 125 126 150 C108 175 108 175 126 200 H260 Z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 260 200' preserveAspectRatio='none'%3E%3Cpath fill='%23000' d='M260 0 H126 C144 25 144 25 126 50 C108 75 108 75 126 100 C144 125 144 125 126 150 C108 175 108 175 126 200 H260 Z'/%3E%3C/svg%3E");
+  -webkit-mask-size: 260vw 200vh;
+  mask-size: 260vw 200vh;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
+html.theme-wave-active::view-transition-new(root),
+html.theme-wave-live-3d::view-transition-new(site-header),
+html.theme-wave-live-3d::view-transition-old(site-header) {
+  -webkit-mask-position: -160vw 0vh;
+  mask-position: -160vw 0vh;
+  animation: theme-wave-mask-sweep 1450ms cubic-bezier(0.37, 0, 0.63, 1) both;
+}
+
+html.theme-wave-live-3d::view-transition-new(hero-fg),
+html.theme-wave-live-3d::view-transition-old(hero-fg) {
+  -webkit-mask-position: -160vw calc(0vh - var(--wave-hero-top, 0px));
+  mask-position: -160vw calc(0vh - var(--wave-hero-top, 0px));
+  animation: theme-wave-mask-sweep-hero 1450ms cubic-bezier(0.37, 0, 0.63, 1) both;
+}
+
+/* 不支持 View Transitions 时的纯 GPU 降级波浪幕布 */
+@keyframes theme-wave-fallback-sweep {
+  0% {
+    transform: translate3d(-115%, 0, 0);
+    opacity: 0.96;
+  }
+  50% {
+    transform: translate3d(0%, 0, 0);
+    opacity: 0.98;
+  }
+  100% {
+    transform: translate3d(115%, 0, 0);
+    opacity: 0;
+  }
+}
+
+.theme-wave-fallback {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2147483647;
+  will-change: transform, opacity;
+  animation: theme-wave-fallback-sweep 1450ms cubic-bezier(0.37, 0, 0.63, 1) both;
+}
+
+.theme-wave-fallback--light {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(250, 250, 251, 0.94) 30%,
+    rgba(255, 255, 255, 0.98) 55%,
+    rgba(241, 243, 246, 0.55) 82%,
+    transparent 100%
+  );
+}
+
+.theme-wave-fallback--dark {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(9, 11, 14, 0.94) 30%,
+    rgba(18, 20, 25, 0.98) 55%,
+    rgba(30, 34, 42, 0.48) 82%,
+    transparent 100%
+  );
+}
+
+/* 极简白天 / 黑夜药丸滑动开关（参考用户图 3） */
+.theme-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 50px;
+  height: 28px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgb(var(--c-line) / 0.14);
+  background-color: rgb(var(--c-line) / 0.05);
+  cursor: pointer;
+  transition: background-color 280ms ease, border-color 280ms ease, box-shadow 280ms ease;
+}
+
+.theme-switch:hover {
+  border-color: rgb(var(--c-line) / 0.28);
+}
+
+.theme-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(var(--c-ink) / 0.12);
+}
+
+.theme-switch--dark {
+  border-color: rgba(255, 255, 255, 0.2);
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.theme-switch--light {
+  border-color: rgba(15, 20, 28, 0.14);
+  background-color: rgba(15, 20, 28, 0.045);
+}
+
+.theme-switch__thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background-color: #ffffff;
+  color: #111418;
+  box-shadow: 0 1px 3px rgba(15, 20, 28, 0.18), 0 0 0 0.5px rgba(15, 20, 28, 0.06);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 420ms cubic-bezier(0.34, 1.32, 0.64, 1),
+    background-color 280ms ease,
+    color 280ms ease,
+    box-shadow 280ms ease;
+}
+
+.theme-switch--dark .theme-switch__thumb {
+  transform: translate3d(22px, 0, 0);
+  background-color: #0b0d10;
+  color: #e6e9ef;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+/* 主题切换图标丝滑旋入微动效 */
+@keyframes theme-icon-pop {
+  0% {
+    opacity: 0;
+    transform: rotate(-72deg) scale(0.6);
+  }
+  65% {
+    opacity: 1;
+    transform: rotate(10deg) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+.theme-icon-pop {
+  animation: theme-icon-pop 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* View Transition 期间把白天/黑夜开关与滑块单独拎到最顶层实时补间，
+   使其与整页从左到右的波浪切屏动画真正同步进行，绝不被静态快照冻结或被波浪切半 */
+html.theme-wave-active .theme-switch {
+  view-transition-name: theme-switch;
+  transition: none !important;
+}
+
+html.theme-wave-active .theme-switch__thumb {
+  view-transition-name: theme-switch-thumb;
+  transition: none !important;
+}
+
+html.theme-wave-active .theme-icon-pop {
+  animation: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+html.theme-wave-active::view-transition-group(theme-switch) {
+  z-index: 20;
+  animation-duration: 1250ms;
+  animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
+}
+
+html.theme-wave-active::view-transition-old(theme-switch),
+html.theme-wave-active::view-transition-new(theme-switch) {
+  mix-blend-mode: normal;
+  animation-duration: 1250ms;
+  animation-timing-function: ease;
+}
+
+html.theme-wave-active::view-transition-group(theme-switch-thumb) {
+  z-index: 21;
+  animation-duration: 1450ms;
+  animation-timing-function: cubic-bezier(0.34, 1.2, 0.56, 1);
+}
+
+@keyframes theme-thumb-out {
+  from {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: rotate(55deg) scale(0.88);
+  }
+}
+
+@keyframes theme-thumb-in {
+  from {
+    opacity: 0;
+    transform: rotate(-55deg) scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+html.theme-wave-active::view-transition-old(theme-switch-thumb) {
+  mix-blend-mode: normal;
+  animation: theme-thumb-out 1300ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+html.theme-wave-active::view-transition-new(theme-switch-thumb) {
+  mix-blend-mode: normal;
+  animation: theme-thumb-in 1300ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* 抑制 number input 的上下箭头 */

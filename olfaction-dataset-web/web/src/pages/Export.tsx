@@ -378,7 +378,7 @@ X = torch.tensor([[(f["gas_kohm"] or 0.0) for f in r["frames"]]
           </div>
           <div className="mt-2">
             <label className="label-xs mb-1 block" htmlFor="vd">说明</label>
-            <input id="vd" className="field" placeholder="如：肉类 45 批次 + 果蔬各 30 批次，含冰箱/室温双域" value={versionDesc} onChange={(e) => setVersionDesc(e.target.value)} />
+            <input id="vd" className="field" placeholder="如：肉类 45 批次 + 果蔬各 30 批次，含冰箱存储/常温存储双域" value={versionDesc} onChange={(e) => setVersionDesc(e.target.value)} />
           </div>
           <div className="mt-3 flex items-center gap-2">
             <button type="button" className="btn btn-primary h-[34px] px-3 text-[12px]" onClick={() => void doFreeze()} disabled={busy !== null}>
@@ -609,10 +609,8 @@ X = torch.tensor([[(f["gas_kohm"] or 0.0) for f in r["frames"]]
                     ))}
                   </select>
                   <select className="field" value={batchForm.env_domain} onChange={(e) => setBatchForm((b) => ({ ...b, env_domain: e.target.value }))}>
-                    <option value="fridge_4c">冰箱 4℃</option>
-                    <option value="room_25c">室温 25℃</option>
-                    <option value="chamber">恒温腔</option>
-                    <option value="mixed_odor">混合气味</option>
+                    <option value="fridge_4c">冰箱存储</option>
+                    <option value="room_25c">常温存储</option>
                   </select>
                   <input className="field" placeholder="子类编码，如 beef" value={batchForm.food_sub_code} onChange={(e) => setBatchForm((b) => ({ ...b, food_sub_code: e.target.value }))} />
                   <input className="field" placeholder="子类名称，如 牛肉" value={batchForm.food_sub_name} onChange={(e) => setBatchForm((b) => ({ ...b, food_sub_name: e.target.value }))} />

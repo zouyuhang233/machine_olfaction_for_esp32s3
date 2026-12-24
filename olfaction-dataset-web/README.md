@@ -131,7 +131,7 @@ CSV 列名支持别名：`rel_ms|t_ms|ms`、`gas_kohm|rs|rs_kohm`、`humidity_pc
 
 1. `/` 首页 —— 毛玻璃悬浮导航（真实设备在线胶囊 + 直达 `/host-h5/`）、Hero 首屏 + Bento 实时感知卡、三路感知与端云架构、肉/果/蔬 30 批次进度与 3×3 覆盖矩阵。
 2. `/dataset` 数据集工作台 —— 多维筛选、批次与样本列表、右侧抽屉 ECharts 四通道同步波形（Rs / CO₂ / 温湿度 + 基线/暴露/恢复底色）、特征面板、一键审核。
-3. `/analytics` 分布分析 —— 类别均衡、新鲜度堆叠、冰箱 vs 室温域偏移散点、Rs/CO₂ 分位箱线、split 环图、来源与质检。
+3. `/analytics` 分布分析 —— 类别均衡、新鲜度堆叠、冰箱存储 vs 常温存储双域偏移散点、Rs/CO₂ 分位箱线、split 环图、来源与质检。
 4. `/export` 版本与算法导出 —— 分层切分、冻结版本、下载 `features.csv` / `timeseries.jsonl`、CSV/JSONL 拖拽导入、上位机接入速查与 Python 片段。
 
 设计系统：`#090B0E` 石墨底 / `#11151C` 卡片 / 1px `rgba(255,255,255,.08)` 描边 / `#10B981` 翠绿 + `#06B6D4` 冰青光晕；右上角切换「精密瓷白」浅色主题（记忆在 localStorage，支持 `?theme=light|dark` 深链）；所有数字使用 `tabular-nums` 等宽对齐。

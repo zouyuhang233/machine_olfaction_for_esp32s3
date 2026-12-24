@@ -292,9 +292,35 @@ function ingest(message) {
       if (state.db.ready) state.db.readings += 1;
       break;
     }
+    case 'detect.started': {
+      const duration = Math.max(1000, Math.min(30000, Number(message.duration_ms) || DETECT_MS));
+      if (state.detection.phase !== 'sampling') {
+        clearDetectionTimers();
+        state.detection = {
+          phase: 'sampling',
+          startedAt: Date.now(),
+          duration,
+          progress: 0.02,
+          aggregate: null,
+          deviceResult: null,
+          sessionId: null,
+          reason: null,
+          verdictMissing: false,
+          samples: [],
+          remoteDriven: true,
+        };
+      }
+      break;
+    }
     case 'detect.progress': {
       const progress = Number(message.progress);
-      if (Number.isFinite(progress)) state.detection.progress = Math.max(0, Math.min(1, progress));
+      if (Number.isFinite(progress)) {
+        if (state.detection.phase !== 'sampling') {
+          state.detection.phase = 'sampling';
+          state.detection.remoteDriven = true;
+        }
+        state.detection.progress = Math.max(0, Math.min(1, progress));
+      }
       break;
     }
     case 'detect.result': {
@@ -324,7 +350,32 @@ function ingest(message) {
       break;
     }
     case 'detect.session': {
+      if (state.detection.phase === 'sampling' && state.detection.remoteDriven) {
+        clearDetectionTimers();
+        state.detection.phase = 'done';
+        state.detection.progress = 1;
+        state.detection.remoteDriven = false;
+        state.detection.aggregate = {
+          temp: num(message.temp_c),
+          humi: num(message.humidity_pct),
+          press: num(message.pressure_hpa),
+          rs: num(message.gas_kohm),
+          co2: num(message.co2_ppm),
+          count: Number(message.sample_count) || 1,
+          heatStable: Boolean(message.heat_stable),
+        };
+      }
       syncFromServer();
+      break;
+    }
+    case 'detect.cancelled': {
+      if (state.detection.phase === 'sampling') {
+        clearDetectionTimers();
+        state.detection.phase = 'cancelled';
+        state.detection.progress = 0;
+        state.detection.remoteDriven = false;
+        state.detection.samples = [];
+      }
       break;
     }
     default:
@@ -408,7 +459,7 @@ export async function startDetection() {
   };
   emit();
 
-  sendCommand({ cmd: 'detect.start', seconds: DETECT_MS / 1000 }).catch(() => {});
+  sendCommand({ cmd: 'detect.start', seconds: DETECT_MS / 1000, origin: 'h5' }).catch(() => {});
   const windowEnd = startedAt + DETECT_MS;
   state.detection.samples.push(...state.samples.filter((sample) => sample.t >= startedAt));
   detectSampler = window.setInterval(() => {
@@ -463,7 +514,7 @@ export async function startDetection() {
 export function cancelDetection() {
   if (state.detection.phase !== 'sampling') return;
   clearDetectionTimers();
-  sendCommand({ cmd: 'detect.cancel' }).catch(() => {});
+  sendCommand({ cmd: 'detect.cancel', origin: 'h5' }).catch(() => {});
   state.detection.phase = 'cancelled';
   state.detection.progress = 0;
   state.detection.samples = [];

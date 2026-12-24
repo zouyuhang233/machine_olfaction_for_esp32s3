@@ -1,5 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tokenOk, tokenConfigured } from './auth.js';
 import { dbInfo, dbReady, pool, q1 } from './db.js';
 import overviewRouter from './routes/overview.js';
@@ -64,6 +67,13 @@ app.get('/api/ping', wrap(async (req, res) => {
     ...counts,
   });
 }));
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const UPLOADS_DIR = path.resolve(__dirname, '..', 'uploads');
+fs.mkdirSync(path.join(UPLOADS_DIR, 'samples'), { recursive: true });
+fs.mkdirSync(path.join(UPLOADS_DIR, 'csv'), { recursive: true });
+
+app.use('/api/uploads', express.static(UPLOADS_DIR, { maxAge: '7d', fallthrough: true }));
 
 app.use('/api', overviewRouter);
 app.use('/api', batchesRouter);

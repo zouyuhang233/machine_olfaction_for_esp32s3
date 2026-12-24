@@ -5,6 +5,7 @@ import { ThemeProvider } from './app/ThemeContext';
 import { ToastProvider } from './app/ToastContext';
 import { TokenProvider } from './app/TokenContext';
 import { OverviewProvider } from './app/OverviewContext';
+import { LiveRelayProvider } from './app/LiveRelayContext';
 import {
   AnalyticsLazy,
   DatabaseLazy,
@@ -60,11 +61,13 @@ export default function App() {
       <ToastProvider>
         <TokenProvider>
           <OverviewProvider>
-            <BrowserRouter basename={basename}>
-              <Layout>
-                <AnimatedRoutes />
-              </Layout>
-            </BrowserRouter>
+            <LiveRelayProvider>
+              <BrowserRouter basename={basename}>
+                <Layout>
+                  <AnimatedRoutes />
+                </Layout>
+              </BrowserRouter>
+            </LiveRelayProvider>
           </OverviewProvider>
         </TokenProvider>
       </ToastProvider>

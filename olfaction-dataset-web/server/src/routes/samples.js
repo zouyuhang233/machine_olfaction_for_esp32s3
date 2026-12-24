@@ -1,4 +1,8 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { q, q1, withTx } from '../db.js';
 import { requireToken } from '../auth.js';
 import {
@@ -12,6 +16,136 @@ import {
 
 const router = Router();
 
+const __samplesDir = path.dirname(fileURLToPath(import.meta.url));
+const SAMPLE_PHOTOS_DIR = path.resolve(__samplesDir, '..', '..', 'uploads', 'samples');
+const SAMPLE_CSV_DIR = path.resolve(__samplesDir, '..', '..', 'uploads', 'csv');
+const PHOTO_MIME_EXT = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024; // 单张照片上限 10MB
+const MAX_PHOTOS_PER_SAMPLE = 20;
+const MAX_CSV_BYTES = 16 * 1024 * 1024; // 单个 CSV 上限 16MB
+const MAX_CSV_PER_SAMPLE = 10;
+
+function extractExtraObj(raw) {
+  const parsed = parseJson(raw);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
+}
+
+function listPhotosFromExtra(raw) {
+  const extra = extractExtraObj(raw);
+  return Array.isArray(extra.photos) ? extra.photos : [];
+}
+
+function listCsvFromExtra(raw) {
+  const extra = extractExtraObj(raw);
+  return Array.isArray(extra.csv_files) ? extra.csv_files : [];
+}
+
+function safeUnlinkPhoto(filename) {
+  if (!filename || typeof filename !== 'string') return;
+  const base = path.basename(filename);
+  if (base !== filename || !base.startsWith('sample_')) return;
+  try {
+    fs.unlinkSync(path.join(SAMPLE_PHOTOS_DIR, base));
+  } catch {
+    /* ignore missing file */
+  }
+}
+
+function safeUnlinkCsv(filename) {
+  if (!filename || typeof filename !== 'string') return;
+  const base = path.basename(filename);
+  if (base !== filename || !base.startsWith('sample_')) return;
+  try {
+    fs.unlinkSync(path.join(SAMPLE_CSV_DIR, base));
+  } catch {
+    /* ignore missing file */
+  }
+}
+
+function sanitizeDownloadName(name, fallback) {
+  const cleaned = String(name || '')
+    .replace(/[\\/:*?"<>|\r\n]+/g, '_')
+    .trim()
+    .slice(0, 120);
+  if (!cleaned) return fallback;
+  return cleaned.toLowerCase().endsWith('.csv') ? cleaned : `${cleaned}.csv`;
+}
+
+function countCsvDataRows(buf) {
+  const text = buf.toString('utf8').replace(/^\uFEFF/, '');
+  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  return Math.max(0, lines.length - 1);
+}
+
+function buildCsvFromFrames(sample, frames) {
+  const stepTemps = [];
+  const tempSet = new Set();
+  for (const f of frames) {
+    const steps = Array.isArray(f.tm_steps) ? f.tm_steps : [];
+    for (const st of steps) {
+      const t = Number(st?.t);
+      if (Number.isFinite(t) && t > 0 && !tempSet.has(t)) {
+        tempSet.add(t);
+        stepTemps.push(t);
+      }
+    }
+  }
+  stepTemps.sort((a, b) => a - b);
+
+  const headers = [
+    'seq_idx',
+    'rel_ms',
+    'phase',
+    'heater_profile',
+    'gas_kohm',
+    'co2_ppm',
+    'temp_c',
+    'humidity_pct',
+    'pressure_hpa',
+    'scd41_temp_c',
+    'scd41_humi_pct',
+    'nh3_kohm',
+    'heat_stable',
+    ...stepTemps.map((t) => `tm_${t}c_kohm`),
+  ];
+
+  const rows = [headers.join(',')];
+  for (const f of frames) {
+    const steps = Array.isArray(f.tm_steps) ? f.tm_steps : [];
+    const byTemp = new Map();
+    for (const st of steps) {
+      const t = Number(st?.t);
+      if (Number.isFinite(t) && st?.ok !== 0 && st?.rs !== null && st?.rs !== undefined) {
+        byTemp.set(t, st.rs);
+      }
+    }
+    const cols = [
+      csvCell(f.seq_idx),
+      csvCell(f.rel_ms),
+      csvCell(f.phase),
+      csvCell(sample.heater_profile),
+      csvCell(f.gas_kohm),
+      csvCell(f.co2_ppm),
+      csvCell(f.temp_c),
+      csvCell(f.humidity_pct),
+      csvCell(f.pressure_hpa),
+      csvCell(f.scd41_temp_c),
+      csvCell(f.scd41_humi_pct),
+      csvCell(f.nh3_kohm),
+      csvCell(f.heat_stable ? 1 : 0),
+      ...stepTemps.map((t) => csvCell(byTemp.has(t) ? byTemp.get(t) : '')),
+    ];
+    rows.push(cols.join(','));
+  }
+  return `\uFEFF${rows.join('\r\n')}\r\n`;
+}
+
 const SAMPLE_COLS = `
   s.id, s.sample_code, s.batch_id, s.source_client, s.device_id, s.fw_version,
   s.freshness_level, s.edibility, s.storage_hours, s.sensory_score,
@@ -22,7 +156,8 @@ const SAMPLE_COLS = `
   s.temp_c_mean, s.humidity_pct_mean, s.pressure_hpa_mean, s.abs_humidity_gm3,
   s.heat_stable_ratio, s.note, s.created_at,
   s.extra_features_json, s.tags_json,
-  b.batch_code, b.food_category, b.food_sub_code, b.food_sub_name, b.env_domain, b.dataset_split
+  b.batch_code, b.food_category, b.food_sub_code, b.food_sub_name, b.env_domain,
+  b.storage_temp_target_c, b.origin_note AS batch_origin_note, b.dataset_split
 `;
 
 /** 事务内创建批次（上传 / 导入时自动建） */
@@ -125,6 +260,12 @@ async function persistSample(body, frames, batchRef, sourceClient) {
   if (startedAt > endedAt) throw badRequest('started_at 不能晚于 ended_at');
 
   const features = computeFeatures(frames);
+  let extraFeaturesJson = labels.extra_features_json;
+  if (features.tm_summary) {
+    const mergedExtra = extractExtraObj(extraFeaturesJson);
+    mergedExtra.tm = features.tm_summary;
+    extraFeaturesJson = jsonOrNull(mergedExtra);
+  }
 
   const result = await withTx(async (conn) => {
     // 1) 解析批次（必须拿到 batch_code 才能生成可读样本编码）
@@ -161,7 +302,7 @@ async function persistSample(body, frames, batchRef, sourceClient) {
         features.co2_ppm_mean, features.co2_ppm_max, features.co2_slope,
         features.temp_c_mean, features.humidity_pct_mean, features.pressure_hpa_mean,
         features.abs_humidity_gm3, features.heat_stable_ratio,
-        labels.extra_features_json, labels.tags_json, labels.note, nowMs(),
+        extraFeaturesJson, labels.tags_json, labels.note, nowMs(),
       ],
     );
     await insertFrames(conn, ins.insertId, frames);
@@ -208,9 +349,9 @@ router.get('/samples', wrap(async (req, res) => {
   if (from !== null) { where.push('s.started_at >= ?'); params.push(Math.round(from)); }
   if (to !== null) { where.push('s.started_at <= ?'); params.push(Math.round(to)); }
   if (kw) {
-    where.push('(s.sample_code LIKE ? OR b.batch_code LIKE ? OR b.food_sub_name LIKE ?)');
+    where.push('(s.sample_code LIKE ? OR b.batch_code LIKE ? OR b.food_sub_name LIKE ? OR s.note LIKE ?)');
     const like = `%${kw}%`;
-    params.push(like, like, like);
+    params.push(like, like, like, like);
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const page = toInt(req.query.page, 1, { min: 1 });
@@ -224,6 +365,8 @@ router.get('/samples', wrap(async (req, res) => {
     started_asc: 's.started_at ASC',
     gas_desc: 's.gas_kohm_mean DESC',
     gas_asc: 's.gas_kohm_mean ASC',
+    ratio_asc: 'COALESCE(s.gas_ratio_min, 999) ASC, s.id DESC',
+    ratio_desc: 'COALESCE(s.gas_ratio_min, -1) DESC, s.id DESC',
   }[sort] || 's.id DESC';
 
   const totalRow = await q1(
@@ -310,14 +453,229 @@ router.patch('/samples/:id', requireToken, wrap(async (req, res) => {
   res.json({ ok: true, item });
 }));
 
-/** DELETE /api/samples/:id —— 删除样本（帧随外键级联） */
+/** DELETE /api/samples/:id —— 删除样本（帧随外键级联，并清理关联照片文件） */
 router.delete('/samples/:id', requireToken, wrap(async (req, res) => {
   const id = toInt(req.params.id, null, { min: 1 });
   if (!id) throw badRequest('样本 id 非法');
-  const row = await q1('SELECT id, sample_code, frame_count FROM ds_samples WHERE id = ?', [id]);
+  const row = await q1('SELECT id, sample_code, frame_count, extra_features_json FROM ds_samples WHERE id = ?', [id]);
   if (!row) throw notFound('样本不存在');
+  const photos = listPhotosFromExtra(row.extra_features_json);
+  const csvFiles = listCsvFromExtra(row.extra_features_json);
   await q('DELETE FROM ds_samples WHERE id = ?', [id]);
-  res.json({ ok: true, deleted: row });
+  for (const ph of photos) safeUnlinkPhoto(ph?.filename);
+  for (const cf of csvFiles) safeUnlinkCsv(cf?.filename);
+  res.json({ ok: true, deleted: { id: row.id, sample_code: row.sample_code, frame_count: row.frame_count } });
+}));
+
+/**
+ * POST /api/samples/:id/photos —— 上传测试实拍照片（JSON base64 / data URL）
+ * body: { data_base64 / data_url, mime?, filename?, caption? }
+ */
+router.post('/samples/:id/photos', requireToken, wrap(async (req, res) => {
+  const id = toInt(req.params.id, null, { min: 1 });
+  if (!id) throw badRequest('样本 id 非法');
+  const row = await q1('SELECT id, sample_code, extra_features_json FROM ds_samples WHERE id = ?', [id]);
+  if (!row) throw notFound('样本不存在');
+
+  const body = req.body || {};
+  let rawData = String(body.data_url || body.data_base64 || body.data || '').trim();
+  let mime = String(body.mime || '').trim().toLowerCase();
+
+  const dataUrlMatch = rawData.match(/^data:([^;]+);base64,(.+)$/s);
+  if (dataUrlMatch) {
+    if (!mime) mime = dataUrlMatch[1].trim().toLowerCase();
+    rawData = dataUrlMatch[2];
+  }
+  if (!rawData) throw badRequest('缺少图片数据（data_base64 或 data_url）');
+
+  const origName = clampStr(body.filename, 128) || '';
+  if (!mime) {
+    const extLower = path.extname(origName).toLowerCase();
+    if (extLower === '.png') mime = 'image/png';
+    else if (extLower === '.webp') mime = 'image/webp';
+    else if (extLower === '.gif') mime = 'image/gif';
+    else mime = 'image/jpeg';
+  }
+  const ext = PHOTO_MIME_EXT[mime];
+  if (!ext) throw badRequest(`不支持的图片格式：${mime}（仅支持 JPG/PNG/WebP/GIF）`);
+
+  const buf = Buffer.from(rawData.replace(/\s+/g, ''), 'base64');
+  if (!buf.length) throw badRequest('图片内容为空');
+  if (buf.length > MAX_PHOTO_BYTES) throw badRequest('单张图片不能超过 10MB');
+
+  const extra = extractExtraObj(row.extra_features_json);
+  const photos = Array.isArray(extra.photos) ? extra.photos.slice() : [];
+  if (photos.length >= MAX_PHOTOS_PER_SAMPLE) {
+    throw badRequest(`单个样本最多上传 ${MAX_PHOTOS_PER_SAMPLE} 张照片`);
+  }
+
+  fs.mkdirSync(SAMPLE_PHOTOS_DIR, { recursive: true });
+  const photoId = crypto.randomBytes(6).toString('hex');
+  const storedName = `sample_${id}_${nowMs()}_${photoId}${ext}`;
+  fs.writeFileSync(path.join(SAMPLE_PHOTOS_DIR, storedName), buf);
+
+  const photo = {
+    id: photoId,
+    filename: storedName,
+    orig_name: origName || storedName,
+    url: `/olfaction/api/uploads/samples/${storedName}`,
+    mime,
+    size: buf.length,
+    caption: clampStr(body.caption, 120) || null,
+    uploaded_at: nowMs(),
+  };
+  photos.push(photo);
+  extra.photos = photos;
+
+  await q('UPDATE ds_samples SET extra_features_json = ? WHERE id = ?', [JSON.stringify(extra), id]);
+  res.status(201).json({ ok: true, photo, photos });
+}));
+
+/** DELETE /api/samples/:id/photos/:photoId —— 删除单张实测照片 */
+router.delete('/samples/:id/photos/:photoId', requireToken, wrap(async (req, res) => {
+  const id = toInt(req.params.id, null, { min: 1 });
+  const photoId = clampStr(req.params.photoId, 64);
+  if (!id || !photoId) throw badRequest('参数非法');
+
+  const row = await q1('SELECT id, extra_features_json FROM ds_samples WHERE id = ?', [id]);
+  if (!row) throw notFound('样本不存在');
+
+  const extra = extractExtraObj(row.extra_features_json);
+  const photos = Array.isArray(extra.photos) ? extra.photos : [];
+  const target = photos.find((p) => p && p.id === photoId);
+  if (!target) throw notFound('照片不存在');
+
+  const nextPhotos = photos.filter((p) => p && p.id !== photoId);
+  extra.photos = nextPhotos;
+  await q('UPDATE ds_samples SET extra_features_json = ? WHERE id = ?', [JSON.stringify(extra), id]);
+  safeUnlinkPhoto(target.filename);
+
+  res.json({ ok: true, deleted: target, photos: nextPhotos });
+}));
+
+/**
+ * POST /api/samples/:id/csv —— 上传原始 CSV 记录文件（JSON base64 或纯文本）
+ * body: { filename?, data_base64?, data_text?, rows? }
+ */
+router.post('/samples/:id/csv', requireToken, wrap(async (req, res) => {
+  const id = toInt(req.params.id, null, { min: 1 });
+  if (!id) throw badRequest('样本 id 非法');
+  const row = await q1('SELECT id, sample_code, extra_features_json FROM ds_samples WHERE id = ?', [id]);
+  if (!row) throw notFound('样本不存在');
+
+  const body = req.body || {};
+  let buf = null;
+  if (typeof body.data_base64 === 'string' && body.data_base64.trim()) {
+    buf = Buffer.from(body.data_base64.replace(/\s+/g, ''), 'base64');
+  } else if (typeof body.data_text === 'string' && body.data_text.length > 0) {
+    buf = Buffer.from(body.data_text, 'utf8');
+  } else {
+    throw badRequest('缺少 CSV 数据（data_base64 或 data_text）');
+  }
+
+  if (!buf.length) throw badRequest('CSV 文件为空');
+  if (buf.length > MAX_CSV_BYTES) throw badRequest('单个 CSV 文件不能超过 16MB');
+
+  // 保证落盘文件带 UTF-8 BOM，下载后用 Excel 打开不乱码
+  if (!(buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF)) {
+    buf = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), buf]);
+  }
+
+  const extra = extractExtraObj(row.extra_features_json);
+  const csvFiles = Array.isArray(extra.csv_files) ? extra.csv_files.slice() : [];
+  if (csvFiles.length >= MAX_CSV_PER_SAMPLE) {
+    throw badRequest(`单个样本最多上传 ${MAX_CSV_PER_SAMPLE} 份 CSV 文件`);
+  }
+
+  const origName = sanitizeDownloadName(body.filename, `${row.sample_code}.csv`);
+  fs.mkdirSync(SAMPLE_CSV_DIR, { recursive: true });
+  const fileId = crypto.randomBytes(6).toString('hex');
+  const storedName = `sample_${id}_${nowMs()}_${fileId}.csv`;
+  fs.writeFileSync(path.join(SAMPLE_CSV_DIR, storedName), buf);
+
+  const rowCount = toInt(body.rows, null, { min: 0 }) ?? countCsvDataRows(buf);
+  const csvMeta = {
+    id: fileId,
+    filename: storedName,
+    orig_name: origName,
+    url: `/olfaction/api/uploads/csv/${storedName}`,
+    download_url: `/olfaction/api/samples/${id}/csv/download?file_id=${fileId}`,
+    size: buf.length,
+    rows: rowCount,
+    uploaded_at: nowMs(),
+  };
+  csvFiles.push(csvMeta);
+  extra.csv_files = csvFiles;
+
+  await q('UPDATE ds_samples SET extra_features_json = ? WHERE id = ?', [JSON.stringify(extra), id]);
+  res.status(201).json({ ok: true, csv: csvMeta, csv_files: csvFiles });
+}));
+
+/**
+ * GET /api/samples/:id/csv/download —— 下载原始 CSV（若无原始附件则由帧序列即时生成）
+ */
+router.get('/samples/:id/csv/download', wrap(async (req, res) => {
+  const id = toInt(req.params.id, null, { min: 1 });
+  if (!id) throw badRequest('样本 id 非法');
+  const sample = await q1(
+    `SELECT id, sample_code, heater_profile, extra_features_json FROM ds_samples WHERE id = ?`,
+    [id],
+  );
+  if (!sample) throw notFound('样本不存在');
+
+  const csvFiles = listCsvFromExtra(sample.extra_features_json);
+  const requestedId = clampStr(req.query.file_id, 64);
+  const target = requestedId
+    ? csvFiles.find((f) => f && f.id === requestedId)
+    : (csvFiles.length ? csvFiles[csvFiles.length - 1] : null);
+
+  if (target && target.filename) {
+    const base = path.basename(target.filename);
+    const fullPath = path.join(SAMPLE_CSV_DIR, base);
+    if (base === target.filename && base.startsWith('sample_') && fs.existsSync(fullPath)) {
+      const dlName = sanitizeDownloadName(target.orig_name, `${sample.sample_code}.csv`);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(dlName)}`);
+      res.sendFile(fullPath);
+      return;
+    }
+  }
+
+  // 回退：老样本没有原始附件时，直接从 ds_sample_frames 动态生成 UTF-8 BOM CSV
+  const frames = await q(
+    `SELECT seq_idx, rel_ms, phase, temp_c, humidity_pct, pressure_hpa, gas_kohm, co2_ppm,
+            scd41_temp_c, scd41_humi_pct, nh3_kohm, heat_stable, tm_steps_json
+     FROM ds_sample_frames WHERE sample_id = ? ORDER BY seq_idx ASC`,
+    [id],
+  );
+  const parsedFrames = frames.map((f) => ({ ...f, tm_steps: parseJson(f.tm_steps_json) }));
+  const csvContent = buildCsvFromFrames(sample, parsedFrames);
+  const dlName = sanitizeDownloadName(`${sample.sample_code}.csv`, `sample_${id}.csv`);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(dlName)}`);
+  res.send(csvContent);
+}));
+
+/** DELETE /api/samples/:id/csv/:fileId —— 删除单份原始 CSV 附件 */
+router.delete('/samples/:id/csv/:fileId', requireToken, wrap(async (req, res) => {
+  const id = toInt(req.params.id, null, { min: 1 });
+  const fileId = clampStr(req.params.fileId, 64);
+  if (!id || !fileId) throw badRequest('参数非法');
+
+  const row = await q1('SELECT id, extra_features_json FROM ds_samples WHERE id = ?', [id]);
+  if (!row) throw notFound('样本不存在');
+
+  const extra = extractExtraObj(row.extra_features_json);
+  const csvFiles = Array.isArray(extra.csv_files) ? extra.csv_files : [];
+  const target = csvFiles.find((f) => f && f.id === fileId);
+  if (!target) throw notFound('CSV 文件不存在');
+
+  const nextFiles = csvFiles.filter((f) => f && f.id !== fileId);
+  extra.csv_files = nextFiles;
+  await q('UPDATE ds_samples SET extra_features_json = ? WHERE id = ?', [JSON.stringify(extra), id]);
+  safeUnlinkCsv(target.filename);
+
+  res.json({ ok: true, deleted: target, csv_files: nextFiles });
 }));
 
 /**

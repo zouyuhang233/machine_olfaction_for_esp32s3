@@ -75,7 +75,7 @@ export function clampStr(v, max) {
 }
 
 export const FOOD_CATEGORIES = ['meat', 'fruit', 'vegetable', 'blank', 'mixed'];
-export const ENV_DOMAINS = ['fridge_4c', 'room_25c', 'chamber', 'mixed_odor'];
+export const ENV_DOMAINS = ['fridge_4c', 'room_25c'];
 export const SPLITS = ['train', 'val', 'test', 'unassigned'];
 export const FRESHNESS_LEVELS = ['fresh', 'sub_fresh', 'spoiled', 'na'];
 export const EDIBILITY = ['edible', 'eat_soon', 'inedible', 'na'];

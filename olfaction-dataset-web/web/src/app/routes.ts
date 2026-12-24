@@ -24,16 +24,19 @@ const ROUTE_ORDER: Record<RoutePath, number> = {
   '/database': 4,
 };
 
-const preloaded = new Set<string>();
+const preloaded = new Map<string, Promise<unknown>>();
 
-/** 鼠标悬停 Tab 时提前加载路由分包，点击瞬间零等待 */
-export function preloadRoute(path: string) {
+/** 鼠标悬停 Tab 或空闲时提前加载路由分包，返回 Promise 便于点击时无缝等待 */
+export function preloadRoute(path: string): Promise<unknown> {
   const key = path as RoutePath;
-  if (preloaded.has(key) || !(key in loaders)) return;
-  preloaded.add(key);
-  void loaders[key]().catch(() => {
+  if (!(key in loaders)) return Promise.resolve();
+  const existing = preloaded.get(key);
+  if (existing) return existing;
+  const p = loaders[key]().catch(() => {
     preloaded.delete(key);
   });
+  preloaded.set(key, p);
+  return p;
 }
 
 export function getRouteOrder(pathname: string): number {

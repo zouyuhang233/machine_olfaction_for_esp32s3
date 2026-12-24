@@ -28,18 +28,39 @@ function box(values, digits = 4) {
   };
 }
 
-/** GET /api/analytics —— 类别分布 / 域偏移 / 特征分布 / split 占比 */
+/** GET /api/analytics —— 类别分布 / 域偏移 / 特征分布 / split 占比（支持 excludeBlank 与 qc_status 筛选） */
 router.get('/analytics', wrap(async (req, res) => {
   const limitScatter = toInt(req.query.scatterLimit, 600, { min: 50, max: 3000 });
+  const excludeBlank = req.query.excludeBlank === '1' || req.query.excludeBlank === 'true';
+  const qcFilter = ['pending', 'verified', 'rejected'].includes(String(req.query.qc_status || ''))
+    ? String(req.query.qc_status)
+    : '';
+
+  const sampleWhereParts = [];
+  const sampleParams = [];
+  if (excludeBlank) sampleWhereParts.push("b.food_category <> 'blank'");
+  if (qcFilter) {
+    sampleWhereParts.push('s.qc_status = ?');
+    sampleParams.push(qcFilter);
+  }
+  const sampleWhere = sampleWhereParts.length ? `WHERE ${sampleWhereParts.join(' AND ')}` : '';
+  const sampleAnd = sampleWhereParts.length ? `AND ${sampleWhereParts.join(' AND ')}` : '';
+  const batchWhere = excludeBlank ? "WHERE b.food_category <> 'blank'" : '';
 
   const [catRows, freshRows, catFreshRows, domainRows, splitRows, sourceRows, qcRows] = await Promise.all([
     q(`SELECT b.food_category, COUNT(DISTINCT b.id) AS batches, COUNT(s.id) AS samples
-       FROM ds_batches b LEFT JOIN ds_samples s ON s.batch_id = b.id
-       GROUP BY b.food_category`),
-    q(`SELECT freshness_level, COUNT(*) AS n FROM ds_samples GROUP BY freshness_level`),
+       FROM ds_batches b
+       LEFT JOIN ds_samples s ON s.batch_id = b.id ${qcFilter ? 'AND s.qc_status = ?' : ''}
+       ${batchWhere}
+       GROUP BY b.food_category`, qcFilter ? [qcFilter] : []),
+    q(`SELECT s.freshness_level, COUNT(*) AS n
+       FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
+       ${sampleWhere}
+       GROUP BY s.freshness_level`, sampleParams),
     q(`SELECT b.food_category, s.freshness_level, COUNT(*) AS n
        FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
-       GROUP BY b.food_category, s.freshness_level`),
+       ${sampleWhere}
+       GROUP BY b.food_category, s.freshness_level`, sampleParams),
     q(`SELECT b.env_domain,
               COUNT(s.id) AS samples,
               AVG(s.gas_kohm_mean) AS gas_mean,
@@ -48,36 +69,56 @@ router.get('/analytics', wrap(async (req, res) => {
               AVG(s.humidity_pct_mean) AS humidity_mean,
               AVG(s.gas_ratio_min) AS ratio_mean
        FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
-       GROUP BY b.env_domain`),
-    q(`SELECT dataset_split, COUNT(*) AS batches FROM ds_batches GROUP BY dataset_split`),
-    q(`SELECT source_client, COUNT(*) AS n FROM ds_samples GROUP BY source_client`),
-    q(`SELECT qc_status, COUNT(*) AS n FROM ds_samples GROUP BY qc_status`),
+       ${sampleWhere}
+       GROUP BY b.env_domain`, sampleParams),
+    q(`SELECT b.dataset_split, COUNT(*) AS batches FROM ds_batches b ${batchWhere} GROUP BY b.dataset_split`),
+    q(`SELECT s.source_client, COUNT(*) AS n
+       FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
+       ${sampleWhere}
+       GROUP BY s.source_client`, sampleParams),
+    q(`SELECT s.qc_status, COUNT(*) AS n
+       FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
+       ${excludeBlank ? "WHERE b.food_category <> 'blank'" : ''}
+       GROUP BY s.qc_status`),
   ]);
 
   const scatterRows = await q(
-    `SELECT s.temp_c_mean AS temp, s.gas_kohm_mean AS gas, s.co2_ppm_mean AS co2,
+    `SELECT s.temp_c_mean AS temp, s.gas_kohm_mean AS gas, s.gas_ratio_min AS ratio_min,
+            s.co2_ppm_mean AS co2, s.co2_ppm_max AS co2_max,
             s.humidity_pct_mean AS hum, s.abs_humidity_gm3 AS ah,
-            s.freshness_level AS level, b.food_category AS category, b.env_domain AS domain,
-            s.sample_code, s.id
+            s.freshness_level AS level, b.food_category AS category, b.food_sub_name AS sub_name,
+            b.env_domain AS domain, s.sample_code, s.id
      FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
-     WHERE s.temp_c_mean IS NOT NULL AND s.gas_kohm_mean IS NOT NULL
+     WHERE s.temp_c_mean IS NOT NULL AND s.gas_kohm_mean IS NOT NULL ${sampleAnd}
      ORDER BY s.id DESC LIMIT ?`,
-    [limitScatter],
+    [...sampleParams, limitScatter],
   );
 
   const gasRows = await q(
-    `SELECT s.freshness_level AS level, s.gas_kohm_mean AS v FROM ds_samples s
-     WHERE s.gas_kohm_mean IS NOT NULL`,
+    `SELECT s.freshness_level AS level, s.gas_kohm_mean AS v
+     FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
+     WHERE s.gas_kohm_mean IS NOT NULL ${sampleAnd}`,
+    sampleParams,
+  );
+  const ratioRows = await q(
+    `SELECT s.freshness_level AS level, s.gas_ratio_min AS v
+     FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
+     WHERE s.gas_ratio_min IS NOT NULL ${sampleAnd}`,
+    sampleParams,
   );
   const co2Rows = await q(
-    `SELECT s.freshness_level AS level, s.co2_ppm_mean AS v FROM ds_samples s
-     WHERE s.co2_ppm_mean IS NOT NULL`,
+    `SELECT s.freshness_level AS level, s.co2_ppm_mean AS v
+     FROM ds_samples s JOIN ds_batches b ON b.id = s.batch_id
+     WHERE s.co2_ppm_mean IS NOT NULL ${sampleAnd}`,
+    sampleParams,
   );
 
   const rsByLevel = {};
+  const ratioByLevel = {};
   const co2ByLevel = {};
   for (const lv of ['fresh', 'sub_fresh', 'spoiled', 'na']) {
     rsByLevel[lv] = box(gasRows.filter((r) => r.level === lv).map((r) => Number(r.v)));
+    ratioByLevel[lv] = box(ratioRows.filter((r) => r.level === lv).map((r) => Number(r.v)), 4);
     co2ByLevel[lv] = box(co2Rows.filter((r) => r.level === lv).map((r) => Number(r.v)), 2);
   }
 
@@ -128,9 +169,12 @@ router.get('/analytics', wrap(async (req, res) => {
     scatter: scatterRows.map((r) => ({
       id: r.id,
       sample_code: r.sample_code,
+      sub_name: r.sub_name || null,
       temp: toNum(r.temp),
       gas: toNum(r.gas),
+      ratio_min: toNum(r.ratio_min),
       co2: toNum(r.co2),
+      co2_max: toNum(r.co2_max),
       hum: toNum(r.hum),
       ah: toNum(r.ah),
       level: r.level,
@@ -138,6 +182,7 @@ router.get('/analytics', wrap(async (req, res) => {
       domain: r.domain,
     })),
     rsByLevel,
+    ratioByLevel,
     co2ByLevel,
   });
 }));
