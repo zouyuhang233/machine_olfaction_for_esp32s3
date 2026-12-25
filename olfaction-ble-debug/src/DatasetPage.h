@@ -130,6 +130,10 @@ private:
     void onBatches(bool ok, const QJsonArray &items, const QString &error);
     void openNewBatchDialog();
     void onCreateBatch(bool ok, const QJsonObject &item, const QString &error);
+    void openJsonInjectDialog(const QString &initialText = QString());
+    bool applyTestConfigJson(const QJsonObject &obj, QString *summaryOut = nullptr,
+                             QString *warnOut = nullptr);
+    QJsonObject exportCurrentConfigJson() const;
     QString currentBatchName() const;
     int currentBatchId() const;
     void onFreshnessChanged(int index);
@@ -199,6 +203,7 @@ private:
     bool m_serverOnline = false;
 
     // 批次与标注（清爽下拉框 + 智能联动 + 滑动 天/时 切换）
+    QPushButton *m_jsonInjectButton = nullptr;
     QComboBox *m_batchCombo = nullptr;
     QPushButton *m_newBatchButton = nullptr;
     QPushButton *m_refreshBatchesButton = nullptr;

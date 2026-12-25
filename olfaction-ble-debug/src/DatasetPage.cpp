@@ -15,6 +15,7 @@
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
+#include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
@@ -27,12 +28,14 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonParseError>
 #include <QJsonValue>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -120,6 +123,196 @@ bool isSupportedImagePath(const QString &path)
     return ext == QStringLiteral("jpg") || ext == QStringLiteral("jpeg")
         || ext == QStringLiteral("png") || ext == QStringLiteral("webp")
         || ext == QStringLiteral("gif");
+}
+
+bool isJsonFilePath(const QString &path)
+{
+    return QFileInfo(path).suffix().toLower() == QStringLiteral("json");
+}
+
+QString stripMarkdownJsonFence(QString text)
+{
+    text = text.trimmed();
+    if (text.startsWith(QStringLiteral("```"))) {
+        const int nl = text.indexOf(QLatin1Char('\n'));
+        if (nl >= 0)
+            text = text.mid(nl + 1);
+        if (text.endsWith(QStringLiteral("```")))
+            text.chop(3);
+        text = text.trimmed();
+    }
+    return text;
+}
+
+bool parseTestConfigText(const QString &raw, QJsonObject *outObj, QString *errOut)
+{
+    const QString cleaned = stripMarkdownJsonFence(raw);
+    if (cleaned.isEmpty()) {
+        if (errOut) *errOut = QStringLiteral("请输入或粘贴测试配置 JSON");
+        return false;
+    }
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(cleaned.toUtf8(), &pe);
+    if (pe.error != QJsonParseError::NoError) {
+        if (errOut) {
+            *errOut = QStringLiteral("JSON 语法错误（位置 %1）：%2")
+                          .arg(pe.offset)
+                          .arg(pe.errorString());
+        }
+        return false;
+    }
+    if (!doc.isObject()) {
+        if (errOut) *errOut = QStringLiteral("顶层必须是 JSON 对象（形如 { \"batch_code\": ... }）");
+        return false;
+    }
+    if (outObj)
+        *outObj = doc.object();
+    return true;
+}
+
+bool looksLikeTestConfigObject(const QJsonObject &obj)
+{
+    static const QStringList kKnownKeys = {
+        QStringLiteral("batch"), QStringLiteral("batch_code"), QStringLiteral("batch_id"),
+        QStringLiteral("freshness"), QStringLiteral("freshness_label"),
+        QStringLiteral("edibility"), QStringLiteral("edibility_label"),
+        QStringLiteral("storage_days"), QStringLiteral("storage_hours"),
+        QStringLiteral("sensory_score"), QStringLiteral("score"),
+        QStringLiteral("note"), QStringLiteral("notes"), QStringLiteral("remark"),
+        QStringLiteral("record_mode"), QStringLiteral("mode"),
+        QStringLiteral("manual_mode"), QStringLiteral("manual"),
+        QStringLiteral("baseline_s"), QStringLiteral("exposure_s"), QStringLiteral("recovery_s"),
+        QStringLiteral("single_phase"), QStringLiteral("single_seconds"), QStringLiteral("stages"),
+        QStringLiteral("heater_profile"), QStringLiteral("heater"),
+    };
+    for (const QString &k : kKnownKeys) {
+        if (obj.contains(k))
+            return true;
+    }
+    return false;
+}
+
+QString normalizeFreshnessCode(const QString &raw)
+{
+    const QString s = raw.trimmed().toLower();
+    if (s == QStringLiteral("fresh") || s == QStringLiteral("新鲜")) return QStringLiteral("fresh");
+    if (s == QStringLiteral("sub_fresh") || s == QStringLiteral("subfresh")
+        || s == QStringLiteral("次新鲜") || s == QStringLiteral("较新鲜") || s == QStringLiteral("一般"))
+        return QStringLiteral("sub_fresh");
+    if (s == QStringLiteral("spoiled") || s == QStringLiteral("rotten")
+        || s == QStringLiteral("腐败") || s == QStringLiteral("变质") || s == QStringLiteral("已变质"))
+        return QStringLiteral("spoiled");
+    if (s == QStringLiteral("na") || s == QStringLiteral("none")
+        || s == QStringLiteral("不适用") || s == QStringLiteral("无"))
+        return QStringLiteral("na");
+    return {};
+}
+
+QString normalizeEdibilityCode(const QString &raw)
+{
+    const QString s = raw.trimmed().toLower();
+    if (s == QStringLiteral("edible") || s == QStringLiteral("可食用")) return QStringLiteral("edible");
+    if (s == QStringLiteral("eat_soon") || s == QStringLiteral("eatsoon")
+        || s == QStringLiteral("尽快食用"))
+        return QStringLiteral("eat_soon");
+    if (s == QStringLiteral("inedible") || s == QStringLiteral("不可食用"))
+        return QStringLiteral("inedible");
+    if (s == QStringLiteral("na") || s == QStringLiteral("none")
+        || s == QStringLiteral("不适用") || s == QStringLiteral("无"))
+        return QStringLiteral("na");
+    return {};
+}
+
+QString normalizePhaseCode(const QString &raw)
+{
+    const QString s = raw.trimmed().toLower();
+    if (s == QStringLiteral("baseline") || s == QStringLiteral("基线") || s == QStringLiteral("静置基线"))
+        return QStringLiteral("baseline");
+    if (s == QStringLiteral("recovery") || s == QStringLiteral("恢复") || s == QStringLiteral("吹扫恢复"))
+        return QStringLiteral("recovery");
+    if (s == QStringLiteral("exposure") || s == QStringLiteral("暴露") || s == QStringLiteral("连续暴露"))
+        return QStringLiteral("exposure");
+    return {};
+}
+
+QString normalizeRecordModeCode(const QString &raw)
+{
+    const QString s = raw.trimmed().toLower();
+    if (s == QStringLiteral("single") || s == QStringLiteral("单阶段") || s == QStringLiteral("1"))
+        return QStringLiteral("single");
+    if (s == QStringLiteral("three") || s == QStringLiteral("三阶段") || s == QStringLiteral("3"))
+        return QStringLiteral("three");
+    if (s == QStringLiteral("multi") || s == QStringLiteral("多阶段"))
+        return QStringLiteral("multi");
+    return {};
+}
+
+QString normalizeHeaterProfileCode(const QString &raw)
+{
+    const QString s = raw.trimmed().toLower();
+    if (s.isEmpty()) return {};
+    if (s.contains(QStringLiteral("6step")) || s.contains(QStringLiteral("6步"))
+        || s.contains(QStringLiteral("180_220")))
+        return QStringLiteral("tm_6step_180_220_260_300_340_380");
+    if (s.contains(QStringLiteral("4step")) || s.contains(QStringLiteral("4步"))
+        || s.contains(QStringLiteral("200_260")))
+        return QStringLiteral("tm_4step_200_260_320_380");
+    if (s.contains(QStringLiteral("fixed")) || s.contains(QStringLiteral("300c"))
+        || s.contains(QStringLiteral("单点")))
+        return QStringLiteral("fixed_300c_100ms");
+    return {};
+}
+
+QString buildJsonPreviewSummary(const QJsonObject &obj)
+{
+    QStringList parts;
+    if (obj.contains(QStringLiteral("batch_code")))
+        parts << QStringLiteral("批次 %1").arg(obj.value(QStringLiteral("batch_code")).toString());
+    else if (obj.contains(QStringLiteral("batch")))
+        parts << QStringLiteral("批次 %1").arg(obj.value(QStringLiteral("batch")).toString());
+    else if (obj.value(QStringLiteral("batch_id")).toInt() > 0)
+        parts << QStringLiteral("批次 #%1").arg(obj.value(QStringLiteral("batch_id")).toInt());
+
+    const QString fRaw = obj.contains(QStringLiteral("freshness"))
+        ? obj.value(QStringLiteral("freshness")).toString()
+        : obj.value(QStringLiteral("freshness_label")).toString();
+    if (!fRaw.isEmpty())
+        parts << QStringLiteral("新鲜度 %1").arg(fRaw);
+
+    if (obj.contains(QStringLiteral("storage_days")) && obj.value(QStringLiteral("storage_days")).isDouble())
+        parts << QStringLiteral("存放 %1 天").arg(QString::number(obj.value(QStringLiteral("storage_days")).toDouble(), 'f', 1));
+    else if (obj.contains(QStringLiteral("storage_hours")) && obj.value(QStringLiteral("storage_hours")).isDouble())
+        parts << QStringLiteral("存放 %1 h").arg(QString::number(obj.value(QStringLiteral("storage_hours")).toDouble(), 'f', 1));
+
+    const QString mRaw = obj.contains(QStringLiteral("record_mode"))
+        ? obj.value(QStringLiteral("record_mode")).toString()
+        : obj.value(QStringLiteral("mode")).toString();
+    const QString mNorm = normalizeRecordModeCode(mRaw);
+    if (mNorm == QStringLiteral("single"))
+        parts << QStringLiteral("单阶段");
+    else if (mNorm == QStringLiteral("multi"))
+        parts << QStringLiteral("多阶段(%1段)").arg(obj.value(QStringLiteral("stages")).toArray().size());
+    else if (mNorm == QStringLiteral("three") || obj.contains(QStringLiteral("baseline_s"))
+             || obj.contains(QStringLiteral("exposure_s")) || obj.contains(QStringLiteral("recovery_s")))
+        parts << QStringLiteral("三阶段");
+
+    const QString hRaw = obj.contains(QStringLiteral("heater_profile"))
+        ? obj.value(QStringLiteral("heater_profile")).toString()
+        : obj.value(QStringLiteral("heater")).toString();
+    const QString hNorm = normalizeHeaterProfileCode(hRaw);
+    if (hNorm.startsWith(QStringLiteral("tm_6step")))
+        parts << QStringLiteral("6步温调");
+    else if (hNorm.startsWith(QStringLiteral("tm_4step")))
+        parts << QStringLiteral("4步温调");
+    else if (hNorm.startsWith(QStringLiteral("fixed")))
+        parts << QStringLiteral("单点300°C");
+
+    if (obj.contains(QStringLiteral("note")) || obj.contains(QStringLiteral("notes"))
+        || obj.contains(QStringLiteral("remark")))
+        parts << QStringLiteral("含备注");
+
+    return parts.isEmpty() ? QStringLiteral("JSON 格式有效（未识别到已知表单字段）")
+                           : (QStringLiteral("将自动填入：") + parts.join(QStringLiteral(" · ")));
 }
 
 QString guessFoodSubCode(const QString &subName)
@@ -524,6 +717,407 @@ private:
     QGridLayout *m_grid = nullptr;
 };
 
+// 支持粘贴、拖入 .json 文件、剪贴板自动识别与实时预览的测试配置 JSON 注入弹窗
+class JsonInjectDialog : public QDialog
+{
+public:
+    JsonInjectDialog(const QString &initialText, const QJsonObject &currentConfig, bool dark,
+                     QWidget *parent = nullptr)
+        : QDialog(parent)
+        , m_currentConfig(currentConfig)
+        , m_dark(dark)
+    {
+        setWindowTitle(QStringLiteral("JSON 一键注入测试配置"));
+        setMinimumSize(580, 520);
+        setAcceptDrops(true);
+
+        const QString bg = dark ? QStringLiteral("#141922") : QStringLiteral("#FFFFFF");
+        const QString ink = dark ? QStringLiteral("#F5F7FA") : QStringLiteral("#101828");
+        const QString muted = dark ? QStringLiteral("#98A2B3") : QStringLiteral("#667085");
+
+        setStyleSheet(QStringLiteral("QDialog { background:%1; color:%2; }").arg(bg, ink));
+
+        auto *root = new QVBoxLayout(this);
+        root->setContentsMargins(20, 18, 20, 18);
+        root->setSpacing(10);
+
+        auto *title = new QLabel(QStringLiteral("JSON 一键注入测试配置"), this);
+        title->setObjectName(QStringLiteral("sectionTitle"));
+        root->addWidget(title);
+
+        auto *subtitle = new QLabel(
+            QStringLiteral("粘贴或拖入 .json 文件（自动去除 ```json 围栏），一键填好批次、标注、备注、阶段与加热模式"),
+            this);
+        subtitle->setWordWrap(true);
+        subtitle->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(muted));
+        root->addWidget(subtitle);
+
+        // 顶部快捷工具栏
+        auto *tools = new QHBoxLayout;
+        tools->setSpacing(8);
+
+        auto *pasteBtn = new QPushButton(QStringLiteral("粘贴剪贴板"), this);
+        pasteBtn->setObjectName(QStringLiteral("secondaryButton"));
+        pasteBtn->setFixedHeight(30);
+        pasteBtn->setCursor(Qt::PointingHandCursor);
+        connect(pasteBtn, &QPushButton::clicked, this, [this]() {
+            if (const QClipboard *cb = QGuiApplication::clipboard()) {
+                const QString txt = cb->text().trimmed();
+                if (!txt.isEmpty()) {
+                    m_loadedFileName.clear();
+                    m_editor->setPlainText(txt);
+                }
+            }
+        });
+        tools->addWidget(pasteBtn);
+
+        auto *openBtn = new QPushButton(QStringLiteral("选择 .json 文件"), this);
+        openBtn->setObjectName(QStringLiteral("ghostButton"));
+        openBtn->setFixedHeight(30);
+        openBtn->setCursor(Qt::PointingHandCursor);
+        connect(openBtn, &QPushButton::clicked, this, &JsonInjectDialog::pickJsonFile);
+        tools->addWidget(openBtn);
+
+        auto *copyCurBtn = new QPushButton(QStringLiteral("复制当前配置"), this);
+        copyCurBtn->setObjectName(QStringLiteral("ghostButton"));
+        copyCurBtn->setFixedHeight(30);
+        copyCurBtn->setCursor(Qt::PointingHandCursor);
+        copyCurBtn->setToolTip(QStringLiteral("将当前页面已填的参数导出为 JSON 并复制到剪贴板"));
+        connect(copyCurBtn, &QPushButton::clicked, this, [this]() {
+            const QString txt = QString::fromUtf8(
+                QJsonDocument(m_currentConfig).toJson(QJsonDocument::Indented));
+            if (QClipboard *cb = QGuiApplication::clipboard())
+                cb->setText(txt);
+            m_loadedFileName.clear();
+            m_editor->setPlainText(txt);
+            setStatusText(QStringLiteral("已导出当前配置并复制到剪贴板"), QStringLiteral("ok"));
+        });
+        tools->addWidget(copyCurBtn);
+
+        auto *sampleBtn = new QPushButton(QStringLiteral("填入示例"), this);
+        sampleBtn->setObjectName(QStringLiteral("ghostButton"));
+        sampleBtn->setFixedHeight(30);
+        sampleBtn->setCursor(Qt::PointingHandCursor);
+        connect(sampleBtn, &QPushButton::clicked, this, [this]() {
+            m_loadedFileName.clear();
+            m_editor->setPlainText(QStringLiteral(
+                "{\n"
+                "  \"batch_code\": \"FRUIT-ORANGE-20261220161532-ZL\",\n"
+                "  \"freshness\": \"sub_fresh\",\n"
+                "  \"edibility\": \"eat_soon\",\n"
+                "  \"storage_days\": 22.0,\n"
+                "  \"sensory_score\": 3,\n"
+                "  \"note\": \"整果2颗，12/2购常温存放22天，保鲜盒蓄气5min，探头距盒口6-8cm\",\n"
+                "  \"record_mode\": \"three\",\n"
+                "  \"manual_mode\": true,\n"
+                "  \"baseline_s\": 60,\n"
+                "  \"exposure_s\": 150,\n"
+                "  \"recovery_s\": 180,\n"
+                "  \"heater_profile\": \"tm_6step\"\n"
+                "}"));
+        });
+        tools->addWidget(sampleBtn);
+        tools->addStretch();
+        root->addLayout(tools);
+
+        // 虚线文件拖拽区（点击可选文件，拖入整个弹窗任意区域均自动高亮接管）
+        m_dropZone = new QFrame(this);
+        m_dropZone->setFixedHeight(58);
+        m_dropZone->setCursor(Qt::PointingHandCursor);
+        m_dropZone->installEventFilter(this);
+
+        auto *dzLay = new QHBoxLayout(m_dropZone);
+        dzLay->setContentsMargins(16, 10, 16, 10);
+        dzLay->setSpacing(10);
+        dzLay->setAlignment(Qt::AlignCenter);
+
+        m_dropHint = new QLabel(
+            QStringLiteral("将 .json 配置文件拖入此处或下方窗口 · 点击也可选择文件"),
+            m_dropZone);
+        m_dropHint->setAlignment(Qt::AlignCenter);
+        m_dropHint->setStyleSheet(QStringLiteral("background:transparent; border:none; font-size:12.5px; font-weight:600; color:%1;")
+                                      .arg(muted));
+        dzLay->addWidget(m_dropHint);
+        root->addWidget(m_dropZone);
+
+        // JSON 编辑器（关闭自身 acceptDrops，确保拖入编辑器区域也由弹窗统一读取 .json 文件）
+        m_editor = new QPlainTextEdit(this);
+        m_editor->setAcceptDrops(false);
+        if (m_editor->viewport())
+            m_editor->viewport()->setAcceptDrops(false);
+        m_editor->setPlaceholderText(QStringLiteral(
+            "在此粘贴测试配置 JSON，或直接把 .json 文件拖进窗口…\n"
+            "支持字段：batch_code / freshness / edibility / storage_days / storage_hours\n"
+            "sensory_score / note / record_mode / manual_mode / baseline_s / exposure_s / recovery_s / stages / heater_profile"));
+        m_editor->setTabStopDistance(24);
+        connect(m_editor, &QPlainTextEdit::textChanged, this, &JsonInjectDialog::revalidate);
+        root->addWidget(m_editor, 1);
+
+        applyDragHighlight(false);
+
+        // 实时解析预览条
+        m_statusLabel = new QLabel(this);
+        m_statusLabel->setWordWrap(true);
+        m_statusLabel->setMinimumHeight(22);
+        root->addWidget(m_statusLabel);
+
+        // 底部按钮
+        auto *foot = new QHBoxLayout;
+        foot->setSpacing(10);
+        auto *shortcutHint = new QLabel(QStringLiteral("Ctrl+Enter 快速注入"), this);
+        shortcutHint->setStyleSheet(QStringLiteral("color:%1; font-size:11px;").arg(muted));
+        foot->addWidget(shortcutHint);
+        foot->addStretch();
+
+        auto *cancelBtn = new QPushButton(QStringLiteral("取消"), this);
+        cancelBtn->setObjectName(QStringLiteral("secondaryButton"));
+        cancelBtn->setFixedHeight(36);
+        cancelBtn->setCursor(Qt::PointingHandCursor);
+        connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+        foot->addWidget(cancelBtn);
+
+        m_applyBtn = new QPushButton(QStringLiteral("一键注入"), this);
+        m_applyBtn->setObjectName(QStringLiteral("primaryButton"));
+        m_applyBtn->setFixedHeight(36);
+        m_applyBtn->setMinimumWidth(116);
+        m_applyBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_applyBtn, &QPushButton::clicked, this, &JsonInjectDialog::tryAccept);
+        foot->addWidget(m_applyBtn);
+        root->addLayout(foot);
+
+        auto *submitShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Return")), this);
+        connect(submitShortcut, &QShortcut::activated, this, &JsonInjectDialog::tryAccept);
+        auto *submitShortcut2 = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Enter")), this);
+        connect(submitShortcut2, &QShortcut::activated, this, &JsonInjectDialog::tryAccept);
+
+        // 自动预填：优先传入文本，否则智能识别剪贴板里的合法测试配置 JSON
+        if (!initialText.trimmed().isEmpty()) {
+            m_editor->setPlainText(initialText.trimmed());
+        } else if (const QClipboard *cb = QGuiApplication::clipboard()) {
+            const QString cbText = cb->text().trimmed();
+            QJsonObject parsed;
+            if (!cbText.isEmpty() && parseTestConfigText(cbText, &parsed, nullptr)
+                && looksLikeTestConfigObject(parsed)) {
+                m_editor->setPlainText(stripMarkdownJsonFence(cbText));
+                setStatusText(QStringLiteral("已自动识别剪贴板 JSON · ") + buildJsonPreviewSummary(parsed),
+                              QStringLiteral("ok"));
+                m_parsedObj = parsed;
+                m_valid = true;
+                m_applyBtn->setEnabled(true);
+                return;
+            }
+        }
+        revalidate();
+    }
+
+    QJsonObject parsedObject() const { return m_parsedObj; }
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *ev) override
+    {
+        if (obj == m_dropZone && ev->type() == QEvent::MouseButtonRelease) {
+            auto *me = static_cast<QMouseEvent *>(ev);
+            if (me->button() == Qt::LeftButton) {
+                pickJsonFile();
+                return true;
+            }
+        }
+        return QDialog::eventFilter(obj, ev);
+    }
+
+    void dragEnterEvent(QDragEnterEvent *event) override
+    {
+        if (hasAcceptableDrop(event->mimeData())) {
+            event->acceptProposedAction();
+            applyDragHighlight(true);
+        } else {
+            event->ignore();
+        }
+    }
+
+    void dragMoveEvent(QDragMoveEvent *event) override
+    {
+        if (hasAcceptableDrop(event->mimeData()))
+            event->acceptProposedAction();
+        else
+            event->ignore();
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent *) override
+    {
+        applyDragHighlight(false);
+    }
+
+    void dropEvent(QDropEvent *event) override
+    {
+        applyDragHighlight(false);
+        const QMimeData *mime = event->mimeData();
+        if (!mime) {
+            event->ignore();
+            return;
+        }
+        if (mime->hasUrls()) {
+            for (const QUrl &u : mime->urls()) {
+                if (!u.isLocalFile())
+                    continue;
+                const QString path = u.toLocalFile();
+                if (isAcceptableJsonFile(path) && loadFromFile(path)) {
+                    event->acceptProposedAction();
+                    return;
+                }
+            }
+        }
+        if (mime->hasText()) {
+            const QString txt = mime->text().trimmed();
+            if (!txt.isEmpty()) {
+                m_loadedFileName.clear();
+                m_editor->setPlainText(txt);
+                event->acceptProposedAction();
+                return;
+            }
+        }
+        event->ignore();
+    }
+
+private:
+    static bool isAcceptableJsonFile(const QString &path)
+    {
+        const QFileInfo fi(path);
+        if (!fi.isFile())
+            return false;
+        const QString ext = fi.suffix().toLower();
+        return ext == QStringLiteral("json") || ext == QStringLiteral("txt");
+    }
+
+    bool hasAcceptableDrop(const QMimeData *mime) const
+    {
+        if (!mime)
+            return false;
+        if (mime->hasUrls()) {
+            for (const QUrl &u : mime->urls()) {
+                if (u.isLocalFile() && isAcceptableJsonFile(u.toLocalFile()))
+                    return true;
+            }
+        }
+        if (mime->hasText() && !mime->text().trimmed().isEmpty())
+            return true;
+        return false;
+    }
+
+    void applyDragHighlight(bool active)
+    {
+        const QString ink = m_dark ? QStringLiteral("#F5F7FA") : QStringLiteral("#101828");
+        const QString muted = m_dark ? QStringLiteral("#98A2B3") : QStringLiteral("#667085");
+        const QString accent = m_dark ? QStringLiteral("#4ADE9F") : QStringLiteral("#0E9F6E");
+        const QString dzBg = active
+            ? (m_dark ? QStringLiteral("rgba(74,222,159,0.12)") : QStringLiteral("rgba(14,159,110,0.08)"))
+            : (m_dark ? QStringLiteral("rgba(255,255,255,0.03)") : QStringLiteral("#F8FAFC"));
+        const QString dzBd = active
+            ? accent
+            : (m_dark ? QStringLiteral("rgba(255,255,255,0.18)") : QStringLiteral("#D0D5DD"));
+        if (m_dropZone) {
+            m_dropZone->setStyleSheet(QStringLiteral(
+                "QFrame { background:%1; border:1.5px dashed %2; border-radius:10px; }").arg(dzBg, dzBd));
+        }
+        if (m_dropHint) {
+            m_dropHint->setText(active
+                ? QStringLiteral("松开鼠标，立即读取 JSON 配置文件")
+                : QStringLiteral("将 .json 配置文件拖入此处或下方窗口 · 点击也可选择文件"));
+            m_dropHint->setStyleSheet(QStringLiteral(
+                "background:transparent; border:none; font-size:12.5px; font-weight:600; color:%1;")
+                                          .arg(active ? accent : muted));
+        }
+        if (m_editor) {
+            const QString editorBg = m_dark ? QStringLiteral("#0F131A") : QStringLiteral("#F8FAFC");
+            const QString edBd = active
+                ? accent
+                : (m_dark ? QStringLiteral("rgba(255,255,255,0.12)") : QStringLiteral("#E4E7EC"));
+            m_editor->setStyleSheet(QStringLiteral(
+                "QPlainTextEdit { background:%1; color:%2; border:%3 solid %4; border-radius:10px;"
+                " padding:10px 12px; font-family:'Cascadia Mono','Consolas','Microsoft YaHei UI',monospace;"
+                " font-size:12px; }")
+                                        .arg(editorBg, ink, active ? QStringLiteral("1.5px") : QStringLiteral("1px"), edBd));
+        }
+    }
+
+    void pickJsonFile()
+    {
+        const QString path = QFileDialog::getOpenFileName(
+            this,
+            QStringLiteral("选择测试配置 JSON 文件"),
+            QString(),
+            QStringLiteral("JSON 文件 (*.json *.txt);;所有文件 (*.*)"));
+        if (!path.isEmpty())
+            loadFromFile(path);
+    }
+
+    bool loadFromFile(const QString &path)
+    {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            setStatusText(QStringLiteral("无法读取文件：%1").arg(f.errorString()), QStringLiteral("err"));
+            return false;
+        }
+        QByteArray raw = f.readAll();
+        if (raw.startsWith("\xEF\xBB\xBF"))
+            raw.remove(0, 3);
+        m_loadedFileName = QFileInfo(path).fileName();
+        m_editor->setPlainText(QString::fromUtf8(raw));
+        return true;
+    }
+
+    void revalidate()
+    {
+        QJsonObject obj;
+        QString err;
+        if (parseTestConfigText(m_editor->toPlainText(), &obj, &err)) {
+            m_parsedObj = obj;
+            m_valid = true;
+            m_applyBtn->setEnabled(true);
+            const QString prefix = m_loadedFileName.isEmpty()
+                ? QString()
+                : QStringLiteral("已载入 %1 · ").arg(m_loadedFileName);
+            setStatusText(prefix + buildJsonPreviewSummary(obj), QStringLiteral("ok"));
+        } else {
+            m_parsedObj = QJsonObject{};
+            m_valid = false;
+            m_applyBtn->setEnabled(false);
+            setStatusText(err, m_editor->toPlainText().trimmed().isEmpty()
+                                   ? QStringLiteral("muted")
+                                   : QStringLiteral("err"));
+        }
+    }
+
+    void setStatusText(const QString &text, const QString &kind)
+    {
+        QString color = m_dark ? QStringLiteral("#98A2B3") : QStringLiteral("#667085");
+        if (kind == QStringLiteral("ok"))
+            color = m_dark ? QStringLiteral("#4ADE9F") : QStringLiteral("#0E9F6E");
+        else if (kind == QStringLiteral("err"))
+            color = m_dark ? QStringLiteral("#FF8A8F") : QStringLiteral("#D92D20");
+        m_statusLabel->setStyleSheet(QStringLiteral("color:%1; font-size:12px; font-weight:500;").arg(color));
+        m_statusLabel->setText(text);
+    }
+
+    void tryAccept()
+    {
+        revalidate();
+        if (m_valid)
+            accept();
+    }
+
+    QJsonObject m_currentConfig;
+    QJsonObject m_parsedObj;
+    QString m_loadedFileName;
+    bool m_dark = false;
+    bool m_valid = false;
+    QFrame *m_dropZone = nullptr;
+    QLabel *m_dropHint = nullptr;
+    QPlainTextEdit *m_editor = nullptr;
+    QLabel *m_statusLabel = nullptr;
+    QPushButton *m_applyBtn = nullptr;
+};
+
 } // namespace
 
 DatasetPage::DatasetPage(QWidget *parent)
@@ -688,6 +1282,14 @@ void DatasetPage::buildUi()
     headHint->setObjectName(QStringLiteral("mutedText"));
     head->addWidget(headHint);
     head->addStretch();
+
+    m_jsonInjectButton = new QPushButton(QStringLiteral("JSON 注入"), content);
+    m_jsonInjectButton->setObjectName(QStringLiteral("secondaryButton"));
+    m_jsonInjectButton->setFixedHeight(32);
+    m_jsonInjectButton->setCursor(Qt::PointingHandCursor);
+    m_jsonInjectButton->setToolTip(
+        QStringLiteral("粘贴或拖入测试配置 JSON，一键填入批次、标注、备注、阶段时长与加热模式"));
+    head->addWidget(m_jsonInjectButton);
     layout->addLayout(head);
 
     // ---- 1. 网站连接（已连接后自动折叠成精致单行状态条，省出大量首屏空间） ----
@@ -1310,6 +1912,7 @@ void DatasetPage::buildUi()
     });
     connect(m_refreshBatchesButton, &QPushButton::clicked, this, &DatasetPage::refreshBatches);
     connect(m_newBatchButton, &QPushButton::clicked, this, &DatasetPage::openNewBatchDialog);
+    connect(m_jsonInjectButton, &QPushButton::clicked, this, [this]() { openJsonInjectDialog(); });
     connect(m_unitTabs, &SlidingTabBar::tabClicked, this, [this](int idx) {
         setStorageUnitDays(idx == 0, true, true);
         saveSettings();
@@ -1914,7 +2517,10 @@ void DatasetPage::dragEnterEvent(QDragEnterEvent *event)
     const QMimeData *mime = event->mimeData();
     if (mime && mime->hasUrls()) {
         for (const QUrl &url : mime->urls()) {
-            if (url.isLocalFile() && isSupportedImagePath(url.toLocalFile())) {
+            if (!url.isLocalFile())
+                continue;
+            const QString path = url.toLocalFile();
+            if (isSupportedImagePath(path) || (m_state == RunState::Idle && isJsonFilePath(path))) {
                 event->acceptProposedAction();
                 return;
             }
@@ -1930,25 +2536,50 @@ void DatasetPage::dropEvent(QDropEvent *event)
         event->ignore();
         return;
     }
-    int added = 0;
+    int addedPhotos = 0;
+    QString jsonPath;
     for (const QUrl &url : mime->urls()) {
         if (!url.isLocalFile())
             continue;
         const QString path = url.toLocalFile();
-        if (isSupportedImagePath(path) && m_photoPaths.size() < kMaxPhotos && !m_photoPaths.contains(path)) {
+        if (isJsonFilePath(path) && jsonPath.isEmpty()) {
+            jsonPath = path;
+        } else if (isSupportedImagePath(path) && m_photoPaths.size() < kMaxPhotos
+                   && !m_photoPaths.contains(path)) {
             m_photoPaths.append(path);
-            ++added;
+            ++addedPhotos;
         }
     }
-    if (added > 0) {
+    bool accepted = false;
+    if (!jsonPath.isEmpty() && m_state == RunState::Idle) {
+        QFile f(jsonPath);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QString raw = QString::fromUtf8(f.readAll());
+            QJsonObject obj;
+            QString err;
+            if (parseTestConfigText(raw, &obj, &err)) {
+                QString summary, warn;
+                if (applyTestConfigJson(obj, &summary, &warn)) {
+                    emit logMessage(QStringLiteral("已通过拖入文件注入测试配置：%1").arg(summary));
+                    accepted = true;
+                }
+            } else {
+                openJsonInjectDialog(raw);
+                accepted = true;
+            }
+        }
+    }
+    if (addedPhotos > 0) {
         rebuildPhotoStrip();
         emit logMessage(QStringLiteral("已通过拖拽附加 %1 张实测照片（共 %2 张）")
-                            .arg(added)
+                            .arg(addedPhotos)
                             .arg(m_photoPaths.size()));
-        event->acceptProposedAction();
-    } else {
-        event->ignore();
+        accepted = true;
     }
+    if (accepted)
+        event->acceptProposedAction();
+    else
+        event->ignore();
 }
 
 // ---------------------------------------------------------------- 连接
@@ -2455,6 +3086,427 @@ void DatasetPage::openNewBatchDialog()
     m_newBatchButton->setEnabled(false);
     m_batchHint->setText(QStringLiteral("正在创建批次…"));
     m_client->createBatch(batch);
+}
+
+QJsonObject DatasetPage::exportCurrentConfigJson() const
+{
+    QJsonObject obj;
+    const int batchIdx = m_batchCombo ? m_batchCombo->currentIndex() : -1;
+    if (batchIdx >= 0 && batchIdx < m_batchesCache.size()) {
+        const QJsonObject b = m_batchesCache.at(batchIdx).toObject();
+        const QString code = b.value(QStringLiteral("batch_code")).toString();
+        if (!code.isEmpty())
+            obj.insert(QStringLiteral("batch_code"), code);
+    } else if (currentBatchId() > 0) {
+        obj.insert(QStringLiteral("batch_id"), currentBatchId());
+    }
+
+    if (m_freshnessCombo)
+        obj.insert(QStringLiteral("freshness"), m_freshnessCombo->currentData().toString());
+    if (m_edibilityCombo)
+        obj.insert(QStringLiteral("edibility"), m_edibilityCombo->currentData().toString());
+
+    const double hrs = storageHoursValue();
+    if (hrs >= 0.0) {
+        if (m_storageInDays)
+            obj.insert(QStringLiteral("storage_days"), qRound(hrs / 24.0 * 10.0) / 10.0);
+        else
+            obj.insert(QStringLiteral("storage_hours"), qRound(hrs * 10.0) / 10.0);
+    }
+
+    if (m_scoreCombo && m_scoreCombo->currentData().toInt() > 0)
+        obj.insert(QStringLiteral("sensory_score"), m_scoreCombo->currentData().toInt());
+
+    if (m_noteEdit && !m_noteEdit->text().trimmed().isEmpty())
+        obj.insert(QStringLiteral("note"), m_noteEdit->text().trimmed());
+
+    obj.insert(QStringLiteral("record_mode"), recordModeCode());
+    obj.insert(QStringLiteral("manual_mode"), m_manual);
+
+    if (m_recordMode == RecordMode::Single) {
+        if (m_singlePhaseCombo)
+            obj.insert(QStringLiteral("single_phase"), m_singlePhaseCombo->currentData().toString());
+        if (m_singleSecSpin)
+            obj.insert(QStringLiteral("single_seconds"), m_singleSecSpin->value());
+    } else if (m_recordMode == RecordMode::Three) {
+        if (m_baselineSpin) obj.insert(QStringLiteral("baseline_s"), m_baselineSpin->value());
+        if (m_exposureSpin) obj.insert(QStringLiteral("exposure_s"), m_exposureSpin->value());
+        if (m_recoverySpin) obj.insert(QStringLiteral("recovery_s"), m_recoverySpin->value());
+    } else {
+        QJsonArray arr;
+        for (const auto &st : m_multiStages) {
+            arr.append(QJsonObject{
+                {QStringLiteral("name"), st.name},
+                {QStringLiteral("phase"), st.phase},
+                {QStringLiteral("seconds"), st.seconds},
+            });
+        }
+        obj.insert(QStringLiteral("stages"), arr);
+    }
+
+    if (m_heaterCombo) {
+        const QString prof = m_heaterCombo->currentData().toString();
+        if (!prof.isEmpty())
+            obj.insert(QStringLiteral("heater_profile"), prof);
+    }
+    return obj;
+}
+
+void DatasetPage::openJsonInjectDialog(const QString &initialText)
+{
+    if (m_state != RunState::Idle)
+        return;
+    JsonInjectDialog dialog(initialText, exportCurrentConfigJson(), m_dark, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    QString summary;
+    QString warn;
+    if (applyTestConfigJson(dialog.parsedObject(), &summary, &warn)) {
+        QString msg = QStringLiteral("JSON 已注入：%1").arg(summary);
+        if (!warn.isEmpty())
+            msg += QStringLiteral("（%1）").arg(warn);
+        emit logMessage(msg);
+    }
+}
+
+bool DatasetPage::applyTestConfigJson(const QJsonObject &obj, QString *summaryOut, QString *warnOut)
+{
+    if (m_state != RunState::Idle)
+        return false;
+
+    QStringList applied;
+    QStringList warnings;
+
+    // 1. 批次匹配（支持 batch_id / batch_code / batch 精确与关键词模糊匹配）
+    int targetBatchIdx = -1;
+    QString requestedBatch;
+    if (obj.contains(QStringLiteral("batch_id")) && obj.value(QStringLiteral("batch_id")).toInt() > 0) {
+        const int bid = obj.value(QStringLiteral("batch_id")).toInt();
+        requestedBatch = QStringLiteral("#%1").arg(bid);
+        targetBatchIdx = m_batchCombo->findData(bid);
+    } else {
+        requestedBatch = obj.contains(QStringLiteral("batch_code"))
+            ? obj.value(QStringLiteral("batch_code")).toString().trimmed()
+            : obj.value(QStringLiteral("batch")).toString().trimmed();
+        if (!requestedBatch.isEmpty()) {
+            const QString keyLower = requestedBatch.toLower();
+            // 优先精确匹配 batch_code
+            for (int i = 0; i < m_batchesCache.size() && i < m_batchCombo->count(); ++i) {
+                const QString code = m_batchesCache.at(i).toObject().value(QStringLiteral("batch_code")).toString().trimmed();
+                if (code.compare(requestedBatch, Qt::CaseInsensitive) == 0) {
+                    targetBatchIdx = i;
+                    break;
+                }
+            }
+            // 其次包含匹配 batch_code / food_sub_name / 下拉文本
+            if (targetBatchIdx < 0) {
+                for (int i = 0; i < m_batchCombo->count(); ++i) {
+                    const QString itemText = m_batchCombo->itemText(i).toLower();
+                    if (itemText.contains(keyLower)) {
+                        targetBatchIdx = i;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (!requestedBatch.isEmpty()) {
+        if (targetBatchIdx >= 0) {
+            const QSignalBlocker blockBatch(m_batchCombo);
+            m_batchCombo->setCurrentIndex(targetBatchIdx);
+            applied << QStringLiteral("批次");
+        } else {
+            warnings << QStringLiteral("未找到批次「%1」，请先同步或新建批次").arg(requestedBatch);
+        }
+    }
+
+    // 2. 新鲜度 / 可食用性 / 感官评分
+    const bool hasExplicitEdibility = obj.contains(QStringLiteral("edibility"))
+        || obj.contains(QStringLiteral("edibility_label"));
+    const bool hasExplicitScore = obj.contains(QStringLiteral("sensory_score"))
+        || obj.contains(QStringLiteral("score"));
+
+    const QString freshRaw = obj.contains(QStringLiteral("freshness"))
+        ? obj.value(QStringLiteral("freshness")).toString()
+        : obj.value(QStringLiteral("freshness_label")).toString();
+    if (!freshRaw.isEmpty()) {
+        const QString code = normalizeFreshnessCode(freshRaw);
+        const int idx = code.isEmpty() ? -1 : m_freshnessCombo->findData(code);
+        if (idx >= 0) {
+            {
+                const QSignalBlocker blockF(m_freshnessCombo);
+                m_freshnessCombo->setCurrentIndex(idx);
+            }
+            if (!hasExplicitEdibility && !hasExplicitScore)
+                onFreshnessChanged(idx);
+            applied << QStringLiteral("新鲜度");
+        } else {
+            warnings << QStringLiteral("无法识别新鲜度「%1」").arg(freshRaw);
+        }
+    }
+
+    if (hasExplicitEdibility) {
+        const QString edibRaw = obj.contains(QStringLiteral("edibility"))
+            ? obj.value(QStringLiteral("edibility")).toString()
+            : obj.value(QStringLiteral("edibility_label")).toString();
+        const QString code = normalizeEdibilityCode(edibRaw);
+        const int idx = code.isEmpty() ? -1 : m_edibilityCombo->findData(code);
+        if (idx >= 0) {
+            const QSignalBlocker blockE(m_edibilityCombo);
+            m_edibilityCombo->setCurrentIndex(idx);
+            applied << QStringLiteral("可食用性");
+        } else if (!edibRaw.isEmpty()) {
+            warnings << QStringLiteral("无法识别可食用性「%1」").arg(edibRaw);
+        }
+    }
+
+    if (hasExplicitScore) {
+        const QJsonValue v = obj.contains(QStringLiteral("sensory_score"))
+            ? obj.value(QStringLiteral("sensory_score"))
+            : obj.value(QStringLiteral("score"));
+        const int sc = v.isNull() ? 0 : qBound(0, v.toInt(0), 5);
+        const int idx = m_scoreCombo->findData(sc);
+        if (idx >= 0) {
+            const QSignalBlocker blockS(m_scoreCombo);
+            m_scoreCombo->setCurrentIndex(idx);
+            applied << QStringLiteral("感官评分");
+        }
+    }
+
+    // 3. 存放时长（支持 storage_days / storage_hours / storage_unit）
+    if (obj.contains(QStringLiteral("storage_days"))) {
+        const QJsonValue v = obj.value(QStringLiteral("storage_days"));
+        setStorageUnitDays(true, false, true);
+        if (v.isNull() || (v.isDouble() && v.toDouble() < 0.0))
+            setStorageHours(-1.0, false);
+        else if (v.isDouble())
+            setStorageHours(v.toDouble() * 24.0, false);
+        applied << QStringLiteral("存放时长");
+    } else if (obj.contains(QStringLiteral("storage_hours"))) {
+        const QJsonValue v = obj.value(QStringLiteral("storage_hours"));
+        const QString unitRaw = obj.value(QStringLiteral("storage_unit")).toString().trimmed().toLower();
+        if (v.isNull() || (v.isDouble() && v.toDouble() < 0.0)) {
+            setStorageHours(-1.0, false);
+        } else if (v.isDouble()) {
+            const double hrs = v.toDouble();
+            bool useDays = m_storageInDays;
+            if (unitRaw == QStringLiteral("hour") || unitRaw == QStringLiteral("h")
+                || unitRaw == QStringLiteral("时"))
+                useDays = false;
+            else if (unitRaw == QStringLiteral("day") || unitRaw == QStringLiteral("d")
+                     || unitRaw == QStringLiteral("天"))
+                useDays = true;
+            else
+                useDays = (hrs >= 24.0);
+            setStorageUnitDays(useDays, false, true);
+            setStorageHours(hrs, false);
+        }
+        applied << QStringLiteral("存放时长");
+    }
+
+    // 4. 备注
+    if (obj.contains(QStringLiteral("note")) || obj.contains(QStringLiteral("notes"))
+        || obj.contains(QStringLiteral("remark"))) {
+        const QString noteVal = obj.contains(QStringLiteral("note"))
+            ? obj.value(QStringLiteral("note")).toString()
+            : (obj.contains(QStringLiteral("notes"))
+                   ? obj.value(QStringLiteral("notes")).toString()
+                   : obj.value(QStringLiteral("remark")).toString());
+        m_noteEdit->setText(noteVal);
+        applied << QStringLiteral("备注");
+    }
+
+    // 5. 录制模式与各阶段时长
+    const QString modeRaw = obj.contains(QStringLiteral("record_mode"))
+        ? obj.value(QStringLiteral("record_mode")).toString()
+        : obj.value(QStringLiteral("mode")).toString();
+    QString modeNorm = normalizeRecordModeCode(modeRaw);
+
+    const QJsonArray stagesArr = obj.value(QStringLiteral("stages")).toArray();
+    const bool hasThreeFields = obj.contains(QStringLiteral("baseline_s"))
+        || obj.contains(QStringLiteral("exposure_s"))
+        || obj.contains(QStringLiteral("recovery_s"))
+        || obj.contains(QStringLiteral("baseline_sec"))
+        || obj.contains(QStringLiteral("exposure_sec"))
+        || obj.contains(QStringLiteral("recovery_sec"))
+        || obj.value(QStringLiteral("three_stage")).isObject();
+    const bool hasSingleFields = obj.contains(QStringLiteral("single_phase"))
+        || obj.contains(QStringLiteral("single_seconds"))
+        || obj.contains(QStringLiteral("phase"))
+        || obj.contains(QStringLiteral("duration_s"));
+
+    if (modeNorm.isEmpty()) {
+        if (stagesArr.size() >= kMinMultiStages)
+            modeNorm = QStringLiteral("multi");
+        else if (hasThreeFields)
+            modeNorm = QStringLiteral("three");
+        else if (hasSingleFields || stagesArr.size() == 1)
+            modeNorm = QStringLiteral("single");
+    }
+
+    if (modeNorm == QStringLiteral("single")) {
+        setRecordMode(RecordMode::Single, false, true);
+        QString phRaw = obj.contains(QStringLiteral("single_phase"))
+            ? obj.value(QStringLiteral("single_phase")).toString()
+            : obj.value(QStringLiteral("phase")).toString();
+        int sec = obj.contains(QStringLiteral("single_seconds"))
+            ? obj.value(QStringLiteral("single_seconds")).toInt(-1)
+            : obj.value(QStringLiteral("duration_s")).toInt(-1);
+        if (stagesArr.size() == 1) {
+            const QJsonObject st = stagesArr.at(0).toObject();
+            if (phRaw.isEmpty())
+                phRaw = st.contains(QStringLiteral("phase")) ? st.value(QStringLiteral("phase")).toString()
+                                                             : st.value(QStringLiteral("type")).toString();
+            if (sec < 0)
+                sec = st.contains(QStringLiteral("seconds")) ? st.value(QStringLiteral("seconds")).toInt(-1)
+                                                             : st.value(QStringLiteral("duration_s")).toInt(-1);
+        }
+        const QString phNorm = normalizePhaseCode(phRaw);
+        if (!phNorm.isEmpty()) {
+            const int idx = m_singlePhaseCombo->findData(phNorm);
+            if (idx >= 0) {
+                const QSignalBlocker b(m_singlePhaseCombo);
+                m_singlePhaseCombo->setCurrentIndex(idx);
+            }
+        }
+        if (sec > 0) {
+            const QSignalBlocker b(m_singleSecSpin);
+            m_singleSecSpin->setValue(qBound(1, sec, 7200));
+        }
+        applied << QStringLiteral("单阶段配置");
+    } else if (modeNorm == QStringLiteral("three")) {
+        setRecordMode(RecordMode::Three, false, true);
+        const QJsonObject ts = obj.value(QStringLiteral("three_stage")).toObject();
+        const auto pickSec = [&obj, &ts](const QString &k1, const QString &k2) -> int {
+            if (obj.contains(k1)) return obj.value(k1).toInt(-1);
+            if (obj.contains(k2)) return obj.value(k2).toInt(-1);
+            if (ts.contains(k1)) return ts.value(k1).toInt(-1);
+            if (ts.contains(k2)) return ts.value(k2).toInt(-1);
+            return -1;
+        };
+        int bSec = pickSec(QStringLiteral("baseline_s"), QStringLiteral("baseline_sec"));
+        int eSec = pickSec(QStringLiteral("exposure_s"), QStringLiteral("exposure_sec"));
+        int rSec = pickSec(QStringLiteral("recovery_s"), QStringLiteral("recovery_sec"));
+        if (stagesArr.size() == 3 && bSec < 0 && eSec < 0 && rSec < 0) {
+            const auto getStSec = [](const QJsonObject &st) {
+                return st.contains(QStringLiteral("seconds")) ? st.value(QStringLiteral("seconds")).toInt(-1)
+                                                              : st.value(QStringLiteral("duration_s")).toInt(-1);
+            };
+            bSec = getStSec(stagesArr.at(0).toObject());
+            eSec = getStSec(stagesArr.at(1).toObject());
+            rSec = getStSec(stagesArr.at(2).toObject());
+        }
+        if (bSec >= 0) {
+            const QSignalBlocker b(m_baselineSpin);
+            m_baselineSpin->setValue(qBound(0, bSec, 900));
+        }
+        if (eSec >= 0) {
+            const QSignalBlocker b(m_exposureSpin);
+            m_exposureSpin->setValue(qBound(0, eSec, 900));
+        }
+        if (rSec >= 0) {
+            const QSignalBlocker b(m_recoverySpin);
+            m_recoverySpin->setValue(qBound(0, rSec, 900));
+        }
+        applied << QStringLiteral("三阶段配置");
+    } else if (modeNorm == QStringLiteral("multi")) {
+        setRecordMode(RecordMode::Multi, false, true);
+        if (stagesArr.size() >= kMinMultiStages) {
+            QVector<StageDef> parsedStages;
+            for (int i = 0; i < stagesArr.size() && i < kMaxMultiStages; ++i) {
+                const QJsonObject st = stagesArr.at(i).toObject();
+                const QString phRaw = st.contains(QStringLiteral("phase"))
+                    ? st.value(QStringLiteral("phase")).toString()
+                    : st.value(QStringLiteral("type")).toString();
+                QString ph = normalizePhaseCode(phRaw);
+                if (ph.isEmpty())
+                    ph = QStringLiteral("exposure");
+                QString name = st.value(QStringLiteral("name")).toString().trimmed();
+                if (name.isEmpty())
+                    name = phaseDisplayName(ph);
+                const int sec = st.contains(QStringLiteral("seconds"))
+                    ? st.value(QStringLiteral("seconds")).toInt(60)
+                    : st.value(QStringLiteral("duration_s")).toInt(60);
+                parsedStages.append(StageDef{name, ph, qBound(1, sec, 3600)});
+            }
+            if (parsedStages.size() >= kMinMultiStages) {
+                m_multiStages = parsedStages;
+                rebuildMultiStageRows();
+            }
+        }
+        applied << QStringLiteral("多阶段配置");
+    }
+
+    // 6. 手动 / 定时模式
+    if (obj.contains(QStringLiteral("manual_mode")) || obj.contains(QStringLiteral("manual"))) {
+        const QJsonValue mv = obj.contains(QStringLiteral("manual_mode"))
+            ? obj.value(QStringLiteral("manual_mode"))
+            : obj.value(QStringLiteral("manual"));
+        bool manualVal = m_manual;
+        if (mv.isBool()) {
+            manualVal = mv.toBool();
+        } else if (mv.isString()) {
+            const QString s = mv.toString().trimmed().toLower();
+            if (s == QStringLiteral("manual") || s == QStringLiteral("true") || s == QStringLiteral("手动"))
+                manualVal = true;
+            else if (s == QStringLiteral("timer") || s == QStringLiteral("auto")
+                     || s == QStringLiteral("false") || s == QStringLiteral("定时"))
+                manualVal = false;
+        }
+        m_manual = manualVal;
+        if (m_manualTabs)
+            m_manualTabs->setCurrentIndex(m_manual ? 1 : 0, true);
+        applied << (m_manual ? QStringLiteral("手动切段") : QStringLiteral("定时切段"));
+    }
+
+    // 7. 加热调制模式（若设备已连接则自动下发切换）
+    const QString heaterRaw = obj.contains(QStringLiteral("heater_profile"))
+        ? obj.value(QStringLiteral("heater_profile")).toString()
+        : obj.value(QStringLiteral("heater")).toString();
+    if (!heaterRaw.isEmpty()) {
+        const QString prof = normalizeHeaterProfileCode(heaterRaw);
+        const int idx = prof.isEmpty() ? -1 : m_heaterCombo->findData(prof);
+        if (idx >= 0) {
+            const bool needEmit = (m_heaterCombo->currentIndex() != idx || m_deviceHeaterProfile != prof);
+            {
+                const QSignalBlocker bh(m_heaterCombo);
+                m_heaterCombo->setCurrentIndex(idx);
+            }
+            if (m_linkConnected && needEmit) {
+                if (m_heaterHint)
+                    m_heaterHint->setText(QStringLiteral("正在下发切换…"));
+                emit heaterProfileRequested(prof);
+            } else if (!m_linkConnected && m_heaterHint) {
+                m_heaterHint->setText(QStringLiteral("未连接设备，连接后可下发切换"));
+            }
+            applied << QStringLiteral("加热调制");
+        } else {
+            warnings << QStringLiteral("无法识别加热模式「%1」").arg(heaterRaw);
+        }
+    }
+
+    saveSettings();
+    updateActionState();
+
+    const QString summary = applied.isEmpty() ? QStringLiteral("无可应用字段")
+                                              : applied.join(QStringLiteral("、"));
+    const QString warn = warnings.join(QStringLiteral("；"));
+    if (summaryOut) *summaryOut = summary;
+    if (warnOut) *warnOut = warn;
+
+    if (m_batchHint) {
+        if (!warn.isEmpty()) {
+            m_batchHint->setText(QStringLiteral("已注入 %1 · 注意：%2").arg(summary, warn));
+            m_batchHint->setStyleSheet(m_dark ? QStringLiteral("color:#FDB022;")
+                                              : QStringLiteral("color:#B54708;"));
+        } else {
+            m_batchHint->setText(QStringLiteral("JSON 已注入：%1").arg(summary));
+            m_batchHint->setStyleSheet(m_dark ? QStringLiteral("color:#4ADE9F;")
+                                              : QStringLiteral("color:#0E9F6E;"));
+        }
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- 录制状态机（断线暂停续测 + 本地补传）
@@ -3249,6 +4301,8 @@ void DatasetPage::updateActionState()
         if (rw.removeBtn) rw.removeBtn->setEnabled(idle && m_multiStages.size() > kMinMultiStages);
     }
 
+    if (m_jsonInjectButton)
+        m_jsonInjectButton->setEnabled(idle);
     m_batchCombo->setEnabled(idle);
     m_newBatchButton->setEnabled(idle);
     m_refreshBatchesButton->setEnabled(idle);

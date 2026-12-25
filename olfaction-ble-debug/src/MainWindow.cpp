@@ -497,6 +497,7 @@ void MainWindow::buildUi()
     m_rail = new QFrame(root);
     m_rail->setObjectName(QStringLiteral("rail"));
     m_rail->setFrameShape(QFrame::NoFrame);
+    m_rail->installEventFilter(this);
     auto *railLayout = new QVBoxLayout(m_rail);
     railLayout->setContentsMargins(9, 16, 9, 16);
     railLayout->setSpacing(10);
@@ -538,6 +539,7 @@ void MainWindow::buildUi()
     };
     auto *railTabGroup = new QButtonGroup(m_rail);
     railTabGroup->setExclusive(true);
+    QPushButton *wifiTabButton = nullptr;
     int tabIndex = 0;
     for (const auto &tab : railTabs) {
         auto *button = new QPushButton(m_rail);
@@ -561,12 +563,20 @@ void MainWindow::buildUi()
         });
         railTabGroup->addButton(button, tabIndex);
         m_tabButtons.append(button);
-        m_tabRailLayout->addWidget(button, 0, Qt::AlignHCenter);
+        if (tab.first == QLatin1String("wifi"))
+            wifiTabButton = button;
+        else
+            m_tabRailLayout->addWidget(button, 0, Qt::AlignHCenter);
         ++tabIndex;
     }
 
     railLayout->addStretch();
 
+    auto *bottomRailLayout = new QVBoxLayout;
+    bottomRailLayout->setContentsMargins(0, 0, 0, 0);
+    bottomRailLayout->setSpacing(8);
+    if (wifiTabButton)
+        bottomRailLayout->addWidget(wifiTabButton, 0, Qt::AlignHCenter);
 
     m_themeButton = new QPushButton(m_rail);
     m_themeButton->setObjectName(QStringLiteral("railButton"));
@@ -575,7 +585,8 @@ void MainWindow::buildUi()
     m_themeButton->setToolTip(QStringLiteral("切换深色 / 浅色主题"));
     makePointer(m_themeButton);
     connect(m_themeButton, &QPushButton::clicked, this, &MainWindow::toggleTheme);
-    railLayout->addWidget(m_themeButton, 0, Qt::AlignHCenter);
+    bottomRailLayout->addWidget(m_themeButton, 0, Qt::AlignHCenter);
+    railLayout->addLayout(bottomRailLayout);
 
     rootRow->addWidget(m_rail, 0);
 
@@ -1672,6 +1683,7 @@ void MainWindow::updateRailIndicator(bool animate)
     if (rect.width() <= 0 || rect.height() <= 0)
         return;
 
+    const bool wasVisible = m_railIndicator->isVisible() && !m_railIndicator->geometry().isEmpty();
     m_railIndicator->show();
     m_railIndicator->lower();
     for (QPushButton *btn : m_tabButtons) {
@@ -1679,7 +1691,7 @@ void MainWindow::updateRailIndicator(bool animate)
             btn->raise();
     }
 
-    if (!animate || !m_railIndicatorAnim) {
+    if (!animate || !m_railIndicatorAnim || !wasVisible) {
         if (m_railIndicatorAnim)
             m_railIndicatorAnim->stop();
         m_railIndicator->setGeometry(rect);
@@ -2271,7 +2283,10 @@ void MainWindow::resizeEvent(QResizeEvent *event)
         return;
     m_pendingScale = computeUiScale(event->size().width(), event->size().height());
     m_scaleTimer->start();
-    QTimer::singleShot(0, this, &MainWindow::updateKeypadGeometry);
+    QTimer::singleShot(0, this, [this]() {
+        updateKeypadGeometry();
+        updateRailIndicator(false);
+    });
     updateLogTickerGeometry();   // 叠放位置跟着窗口走，不参与排版
 }
 
@@ -2301,6 +2316,12 @@ void MainWindow::showEvent(QShowEvent *event)
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_rail) {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)
+            QTimer::singleShot(0, this, [this]() { updateRailIndicator(false); });
+        return QMainWindow::eventFilter(watched, event);
+    }
+
     if (watched != m_keypadOverlay)
         return QMainWindow::eventFilter(watched, event);
 
@@ -2377,6 +2398,7 @@ void MainWindow::applyPendingScale()
     updateModeIndicator(false);
     updateRailIndicator(false);
     updateKeypadGeometry();
+    QTimer::singleShot(0, this, [this]() { updateRailIndicator(false); });
 }
 
 void MainWindow::applyScaleMetrics()

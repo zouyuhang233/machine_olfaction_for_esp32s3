@@ -17,7 +17,8 @@
 
 namespace {
 
-constexpr int kTimeoutMs = 20000;
+constexpr int kTimeoutMs = 25000;
+constexpr int kUploadTimeoutMs = 180000;
 
 struct ReplyData
 {
@@ -94,7 +95,10 @@ QNetworkReply *DatasetClient::send(const QString &method, const QString &path, c
     request.setRawHeader("Accept", "application/json");
     if (!m_token.isEmpty())
         request.setRawHeader("X-Dataset-Token", m_token.toUtf8());
-    request.setTransferTimeout(kTimeoutMs);
+    const bool isLargeUpload = path.endsWith(QStringLiteral("/upload"))
+        || path.endsWith(QStringLiteral("/photos"))
+        || path.endsWith(QStringLiteral("/csv"));
+    request.setTransferTimeout(isLargeUpload ? kUploadTimeoutMs : kTimeoutMs);
 
     const QByteArray payload = body ? QJsonDocument(*body).toJson(QJsonDocument::Compact) : QByteArray();
     if (method == QStringLiteral("POST"))
